@@ -407,7 +407,10 @@ article a{color:var(--fg);text-underline-offset:3px}
    <summary>进阶调校</summary>
    <div class="mix">
     <label for="edge">脉冲锐度</label><input type="range" id="edge" min="0" max="100" value="50"><output for="edge"></output>
+    <label for="steepness">压力波陡化</label><input type="range" id="steepness" min="0" max="100" value="55"><output for="steepness"></output>
+    <label for="jetNoise">尾管喷流</label><input type="range" id="jetNoise" min="0" max="100" value="45"><output for="jetNoise"></output>
     <label for="rough">燃烧波动</label><input type="range" id="rough" min="0" max="100" value="25"><output for="rough"></output>
+    <label for="cycleMemory">循环相关性</label><input type="range" id="cycleMemory" min="0" max="100" value="65"><output for="cycleMemory"></output>
     <label for="pop">收油回火</label><input type="range" id="pop" min="0" max="100" value="30"><output for="pop"></output>
    </div>
   </details>
@@ -564,6 +567,8 @@ article a{color:var(--fg);text-underline-offset:3px}
   <h3>04　让油门有层次</h3>
   <p>负载影响燃烧强度、脉冲的锐度和进气声。气门冲击与旋转振动单独驱动机体共振。点击声道名可以静音。按住空格可轰油门，松开回到设定工况。加速演示模拟两次升挡和收油，再次点击可提前结束。</p>
   <p>进阶调校里的脉冲锐度控制排气前沿的高频分量，燃烧波动控制各循环之间的变化。提高收油回火后，在高转速突然松开油门，排气管里会出现短促的爆裂声。</p>
+  <p>「压力波陡化」让主管中的压缩波峰相对波谷提前抵达，强脉冲的前沿会更陡。「尾管喷流」按出口流速和内径估算气流噪声。两项都可在固定转速下改变负载来试听。它们采用简化模型，未求解激波或三维湍流。</p>
+  <p>「循环相关性」让一次燃烧的变化延续到同一气缸或转子工作面的后续循环，低转速、轻负载时更明显。燃烧波动为零时该项无效。将陡化、喷流和循环相关性都调到零可复现上一版的处理。</p>
   <h3>05　把参数带回游戏</h3>
   <p>接入赛车项目时，用车辆物理解算的转速、归一化负载与断火信号替代页面控制。保留连续曲轴相位，按需分开定位进气口、缸体与排气口。录音缺少同步转速、负载与麦克风标定，默认几何参数为示例。不同改装、收音位置和传动系统会改变听感。</p>
   <p>保存配置会记住本机的调校。链接携带发动机与调校参数，接收者保留自己的主音量。录制仅保存合成器输出，再点一次或满 60 秒会下载立体声 WAV。</p>
@@ -632,6 +637,21 @@ class Duct{
   this.loss=loss;this.revDistance=0;
   this.gasT=0;this.wallT=0;this.velocity=0;this.c=470;
   this.flow=0;this.enthalpy=0;this.cooling=1;
+  this.advance=0;this.meanWave=0;
+  this.meanRate=1-Math.exp(-TAU*16/rate);
+  this.waveRate=1-Math.exp(-TAU*5200/rate);
+ }
+ // Weakly nonlinear, downstream-only approximation in the main pipes.
+ // Vary the read time with acoustic pressure. Limit the change in delay
+ // per sample so the read position stays monotonic at strong wave fronts.
+ steepen(amount){
+  this.meanWave+=this.meanRate*(this.fwd-this.meanWave);
+  if(!amount&&!this.advance)return;
+  const pressure=this.fwd-this.meanWave;
+  const beta=(1.34+1)/(2*1.34);
+  const advance=this.distance*.095*Math.tanh(amount*.50*beta*pressure/(ambient*.095));
+  this.advance+=Math.max(-.48,Math.min(.48,this.waveRate*(advance-this.advance)));
+  if(!amount&&Math.abs(this.advance)<1e-7)this.advance=0;
  }
  // Slow transport of enthalpy, distinct from the fast acoustic wave.
  // Filter the net mass flow over multiple pulses. Pipe walls store heat.
@@ -658,7 +678,8 @@ class Duct{
   reverse=Math.max(1,Math.min(this.mask-1,reverse));
   if(!this.distance){this.distance=samples;this.revDistance=reverse}
   const d=this.distance+=Math.max(-.025,Math.min(.025,(samples-this.distance)*.0007));
-  const n=d|0,f=d-n,j=(this.at-n)&this.mask,k=(j-1)&this.mask;
+  const read=this.advance?Math.max(1,Math.min(this.mask-1,d-this.advance)):d;
+  const n=read|0,f=read-n,j=(this.at-n)&this.mask,k=(j-1)&this.mask;
   const fw=this.down[j]+f*(this.down[k]-this.down[j]);
   const rd=this.revDistance+=Math.max(-.025,Math.min(.025,(reverse-this.revDistance)*.0007));
   const rn=rd|0,rj=(this.at-rn)&this.mask;
@@ -745,6 +766,10 @@ class ExhaustBank{
   this.pop=this.popFast=0;
   this.fall=decay(2.3,rate);this.attack=decay(.4,rate);
   this.flow=this.backPressure=0;
+  this.jetSeed=side?932591:610037;
+  this.jetBias=this.jetSpeed=this.jetLow=this.jetHigh=0;
+  this.jetSmooth=1-decay(1.25,rate);this.jetMean=1-decay(32,rate);
+  this.jetNorm=Math.sqrt(rate/96000);
  }
  build(m){
   const e=m.system,rate=m.rate;
@@ -770,6 +795,7 @@ class ExhaustBank{
  }
  arrive(m){
   this.sum=0;
+  this.line.steepen(m.steepness);
   if(this.groups){this.groups[0].arrive(m);this.groups[1].arrive(m)}
   const length=m.canLength*(this.second ? .56 : 1);
   const dt=m.rate/(m.v2?this.line.c:m.soundSpeed);
@@ -837,6 +863,28 @@ class ExhaustBank{
   outlet.push(join-outlet.rev,end-outlet.fwd);
   this.tip.push(end-this.tip.rev,reflection);
   this.radiated=(this.tip.fwd+reflection)*m.tipGain;
+  if(m.jetNoise>0)this.radiated+=m.jetNoise*this.jetSound(m);
+ }
+ // The pressure difference of the two travelling waves gives particle
+ // velocity. Only exhaust leaving the tip drives this broadband source.
+ jetSound(m){
+  const tip=this.tip,speed=m.v2?tip.c:m.soundSpeed;
+  const u=(tip.fwd-tip.rev)*speed/(1.34*ambient);
+  this.jetBias+=this.jetMean*(u-this.jetBias);
+  const out=m.v2?tip.velocity+u-this.jetBias:u;
+  this.jetSpeed+=this.jetSmooth*(Math.max(0,Math.min(.55*speed,out))-this.jetSpeed);
+  const v=this.jetSpeed;
+  // Two moving corners scale with U/D. Independent noise per bank,
+  // independent of the random sequences used by combustion and misfires.
+  const center=Math.max(180,Math.min(2900,.48*v/m.tipBore));
+  const k=TAU*center/m.rate;
+  let z=this.jetSeed;z^=z<<13;z^=z>>>17;z^=z<<5;this.jetSeed=z;
+  const x=z*4.656612873077393e-10;
+  this.jetHigh+=5*k/(1+5*k)*(x-this.jetHigh);
+  this.jetLow+=.62*k/(1+.62*k)*(this.jetHigh-this.jetLow);
+  // Limit the contribution of very small outlets at high engine speed.
+  const strength=.096*v*v/(1+v*v/(145*145));
+  return (this.jetHigh-this.jetLow)*this.jetNorm*strength*m.tipGain;
  }
 }
 // Symmetric windowed-sinc anti-alias filter on the two pressure samples
@@ -1115,7 +1163,7 @@ class Cylinder{
    const dilution=Math.max(.38,1-.76*this.residual);
    this.heatBudget=missed?0:this.fuel*LHV*available*efficiency*dilution*
     Math.min(1.15,Math.max(.08,c.boost*c.trim));
-   this.width*=1+.024*lean+.24*this.residual;
+    this.width*=(1+.024*lean+.24*this.residual)*c.durationScale;
   }
   let heat=0;
   if(this.firing){
@@ -1171,6 +1219,8 @@ class GasEngine{
   this.rng=138271;this.combSeed=54173;
   this.rpm=p.rpm;this.load=.01*p.load;this.pipe=p.pipe;
   this.edge=.01*p.edge;this.rough=.01*p.rough;this.damp=.01*p.damp;
+  this.steepness=.01*(p.steepness??0);this.jetNoise=.01*(p.jetNoise??0);
+  this.cycleMemory=.01*(p.cycleMemory??0);
   this.ex=p.exhaust*.01;this.intake=p.intake*.01;this.mech=p.mech*.01;
   this.slew=1-decay(15,sr);this.tune=1-decay(45,sr);
   this.tempRate=1-decay(380,sr);this.soundSpeed=458+76*this.load;
@@ -1219,7 +1269,7 @@ class GasEngine{
    if(group)group.count++;
    bank.count++;
    this.chambers.push({id,side,bank,group,pipe:new Duct(this.rate,2048,7600,.948),
-    skew:unequalFactor(this.name,id),
+    skew:unequalFactor(this.name,id),variation:0,durationScale:1,
     trim:1+.048*Math.sin(2.73*id+.23),boost:1,age:(720-i*this.spacing)%720,
     peak:0,pressure:ambient,open:false,u:0,vol:0,travel:0,heat:0,released:false});
   }
@@ -1279,6 +1329,25 @@ class GasEngine{
  cycleNoise(){
   let x=this.combSeed;x^=x<<13;x^=x>>>17;x^=x<<5;this.combSeed=x;
   return x*4.656612873077393e-10;
+ }
+ // Bounded per-cylinder (or per-rotor-face) state, sampled once per firing.
+ // Use the same number of random draws as the original independent cycles.
+ nextCycle(unit,residual){
+  const draw=this.random();
+  const idle=Math.max(0,1-this.rpm/3000),light=1-this.load;
+  const memory=this.cycleMemory;
+  const keep=.50+.32*idle;
+  unit.variation+=(1-keep)*(draw-unit.variation);
+  const spread=Math.min(1.45,.44+.43*idle+.23*light+1.4*residual);
+  const coupled=(.43*draw+1.18*unit.variation)*spread;
+  return draw+memory*(coupled-draw);
+ }
+ varyCylinder(c){
+  const idle=Math.max(0,1-this.rpm/2600);
+  const variation=this.nextCycle(c,this.v2?c.gas.lastResidual:0);
+  c.boost=1+this.rough*(.70+.19*idle)*variation;
+  c.durationScale=1-.18*this.rough*this.cycleMemory*variation;
+  c.heat=.48*c.heat+.52*this.rough*this.random();
  }
  valveTarget(){
   const e=this.system;
@@ -1453,9 +1522,7 @@ class GasEngine{
    if(c.age>=720)c.age-=720;
    const x=c.age,i=x|0,f=x-i;
    if(x>=620&&x-inc<620){
-    const idle=Math.max(0,1-this.rpm/2600);
-    c.boost=1+this.rough*(.7+.19*idle)*this.random();
-    c.heat=.48*c.heat+.52*this.rough*this.random();
+    this.varyCylinder(c);
     this.wind=.72*this.wind+.28*this.random();c.released=false;
    }
    c.length=this.primaryLength(c,p);
@@ -1539,9 +1606,7 @@ class GasEngine{
     c.age-=720;
     c.released=false;
     // Combustion variability acts on cylinder charge, never on output samples.
-    const idle=Math.max(0,1-this.rpm/2600);
-    c.boost=1+this.rough*(.70+.19*idle)*this.random();
-    c.heat=.48*c.heat+.52*this.rough*this.random();
+    this.varyCylinder(c);
     c.peak=this.peak(c,p.cut);
     this.wind=.72*this.wind+.28*this.random();
    }
@@ -1696,6 +1761,11 @@ class GasEngine{
   this.load+=t*(p.load*.01-this.load);
   this.damp+=t*(p.damp*.01-this.damp);this.edge+=t*(p.edge*.01-this.edge);
   this.rough+=s*(p.rough*.01-this.rough);
+  this.steepness+=t*(.01*(p.steepness??0)-this.steepness);
+  this.jetNoise+=t*(.01*(p.jetNoise??0)-this.jetNoise);
+  this.cycleMemory+=s*(.01*(p.cycleMemory??0)-this.cycleMemory);
+  if(this.jetNoise<1e-7)this.jetNoise=0;
+  if(this.steepness<1e-7)this.steepness=0;
   this.ex+=s*(p.exhaust*.01-this.ex);this.intake+=s*(p.intake*.01-this.intake);
   this.mech+=s*(p.mech*.01-this.mech);this.pipe+=t*(p.pipe-this.pipe);
   if(this.clock--<=0){
@@ -1774,7 +1844,7 @@ class TwinRotor extends GasEngine{
    for(const c of this.chambers){
     c.faces=[];c.last=0;c.balance=0;
     for(let f=0;f<3;f++)c.faces.push({
-     age:(1080+360*f-180*c.id)%1080,fire:1,previous:0,opened:false,
+     age:(1080+360*f-180*c.id)%1080,fire:1,previous:0,opened:false,variation:0,
      pc:ambient,trim:1+.035*Math.cos(2.4*f+1.8*c.id)
     });
    }
@@ -1821,7 +1891,7 @@ class TwinRotor extends GasEngine{
      // Extra port overlap allows reversion at idle. A weak combustion
      // leaves a different residual charge for the next chamber.
      const reversion=idle*over*(1-.73*this.load);
-     const irregular=(this.random()-.61*c.balance)*this.rough;
+     const irregular=(this.nextCycle(face,this.residual)-.61*c.balance)*this.rough;
      c.balance=.24*c.balance+irregular;
      const weak=Math.min(.85,Math.max(0,(this.residual-.43)*5));
      c.boost=Math.min(1.48,Math.max(.14,face.trim*(1+irregular*(.48+2.36*reversion)-.31*reversion-weak)));
@@ -1872,6 +1942,7 @@ const makeMotor=(sr,p)=>p.type==='r2'?new TwinRotor(sr,p):new GasEngine(sr,p);
 function continueCycle(m,old){
  m.rpm=old.rpm;m.load=old.load;m.rng=old.rng;m.combSeed=old.combSeed;
  m.hot=old.hot;m.fuel=old.fuel;m.cool=old.cool;m.wind=old.wind;m.drift=old.drift;
+ for(const k of ['a','b'])m[k].jetSeed=old[k].jetSeed;
  m.valveOpen=m.system.silencer==='straight'?0:old.valveOpen;
  if(m.scroll&&old.scroll){
   for(const k of ['flow','pressure','spool','gate'])m.scroll[k]=old.scroll[k];
@@ -1888,7 +1959,7 @@ function continueCycle(m,old){
  }
  for(let i=0;i<m.chambers.length;i++){
   const c=m.chambers[i],o=old.chambers[i];
-  for(const key of ['age','boost','heat','peak','pressure','vol','open','travel','released'])c[key]=o[key];
+  for(const key of ['age','boost','heat','peak','pressure','vol','open','travel','released','variation','durationScale'])c[key]=o[key];
   if(m.v2){
    Object.assign(c.gas,o.gas);
    const k=c.age|0;c.gas.resize(m.vol[k]+(c.age-k)*(m.vol[k+1]-m.vol[k]));
@@ -2319,7 +2390,8 @@ for(const [key,label] of Object.entries(pipeLabels)){
  out.setAttribute('for',key);$('#'+key+'Row').append(row,input,out);
 }
 let editStep='header';
-const specials=['crossover','turbine','portSize','overlap'];
+const soundDetail=['steepness','jetNoise','cycleMemory'];
+const specials=['crossover','turbine','portSize','overlap',...soundDetail];
 const physicsFields={
  burnSliders:[
   ['advance','点火提前角',0,40,1,18,'°'],['burnAngle','燃烧持续角',30,95,1,60,'°'],
@@ -2405,7 +2477,7 @@ function loadConfig(data,local){
  cfg.throttle=clamp(Math.round(Number(data.throttle)||0),0,100);
  for(const key of ['turbo','peripheral'])cfg[key]=local?data[key]!==false:data[key]!=='0';
  for(const key of specials){
-  const input=$('#'+key),v=data[key];
+  const input=$('#'+key),v=soundDetail.includes(key)&&data[key]===undefined&&(local||Number(data.v)<9)?0:data[key];
   input.value=v!==undefined&&Number.isFinite(Number(v))?v:specialDefaults[key];
   cfg[key]=input.valueAsNumber;
  }
@@ -2440,7 +2512,7 @@ function loadConfig(data,local){
 try{loadConfig(JSON.parse(localStorage.getItem(storageKey)),true)}catch{}
 function loadLink(){
  const args=new URLSearchParams(location.hash.slice(1));
- if(!['1','2','3','4','5','6','7','8'].includes(args.get('v'))||!Object.hasOwn(engines,args.get('type')))return;
+ if(!['1','2','3','4','5','6','7','8','9'].includes(args.get('v'))||!Object.hasOwn(engines,args.get('type')))return;
  const data=Object.fromEntries(args);data.muted=(args.get('muted')||'').split(',');
  loadConfig(data,false);
 }
@@ -2529,7 +2601,7 @@ function showSpecial(){
  $('#crossover').disabled=!cfg.headers.h4;
  for(const k of specials){
   stat(k,cfg[k]);
-  const unit=physicsUnits[k]??({crossover:' mm',turbine:'%',portSize:' mm²',overlap:'°'})[k];
+  const unit=physicsUnits[k]??({crossover:' mm',turbine:'%',portSize:' mm²',overlap:'°'})[k]??'%';
   $('output[for="'+k+'"]').value=(k==='flywheel'?cfg[k].toFixed(2):cfg[k])+unit;
  }
  const near=(cfg.plumbing.h4||pipeDesign.h4)[1];
@@ -2774,6 +2846,7 @@ $('#resetDrive').onclick=()=>{
 };
 $('#resetMix').onclick=()=>{
  for(const k of keys.slice(4,-1))cfg[k]=defaults[k];
+ for(const k of soundDetail)cfg[k]=specialDefaults[k];
  cfg.muted=[];cfg.outside=cfg.bay=false;cfg.solo='mix';
  for(const k of Object.keys(physicsUnits))if(k!=='flywheel'&&k!=='brake')cfg[k]=specialDefaults[k];
  if(cfg.type==='r2'){cfg.peripheral=true;cfg.portSize=specialDefaults.portSize;cfg.overlap=specialDefaults.overlap}
@@ -2801,6 +2874,7 @@ $('#reference').onclick=()=>{
  $('#referenceV2').hidden=!v2;
  $('#score').innerHTML='六频段平均绝对误差　'+(v2?'原版 ':'')+'<b>'+ref.physics.toFixed(2)+' dB</b>'+
   (v2?'　V2 <b>'+v2[0].toFixed(2)+' dB</b>':'');
+ $('#cutInfo').textContent+=' 对比表采用关闭压力波陡化、尾管喷流和循环相关性的基线配置。';
  const body=$('#measureBody');body.replaceChildren();
  const labels=['峰均比','40–160','160–350','350–850','850–2k','2k–5k','5k–10k'];
  for(const i of [1,2,3,4,5,6,0]){
@@ -2822,7 +2896,7 @@ $('#save').onclick=()=>{
 };
 $('#share').onclick=async()=>{
  rememberMain();
- const q=new URLSearchParams({v:'8',type:cfg.type,v2:cfg.v2?'1':'0',free:cfg.free?'1':'0',throttle:cfg.throttle,outside:cfg.outside?'1':'0'});
+ const q=new URLSearchParams({v:'9',type:cfg.type,v2:cfg.v2?'1':'0',free:cfg.free?'1':'0',throttle:cfg.throttle,outside:cfg.outside?'1':'0'});
  for(const [type,e] of Object.entries(cfg.systems)){
   const keys=[...optionKeys,'pipe','damp'];
   q.set('ex_'+type,keys.map(k=>k==='resonator'?Number(e[k]):e[k]).join(','));
