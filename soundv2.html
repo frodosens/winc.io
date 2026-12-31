@@ -1107,6 +1107,96 @@ class PanelMode extends Mode{
   return (velocity-this.mean)*this.surface;
  }
 }
+// A representative pair of valves on one cam lobe. The last few microns
+// of lash affect the landing velocity, not the gas-exchange timing.
+class ValveContact{
+ constructor(rate){this.rate=rate}
+ tune(close,lift,ramp,diameter,bore){
+  this.close=close;this.lift=lift*.001;
+  this.slope=Math.PI/ramp; // h = lift * sin²(pi * angle / (2*ramp))
+  // Estimate one valve + retainer from head area. Treat the stem and
+  // seat support as two comparable axial compliances in series.
+  const mass=.043*(diameter/.026)**2;
+  const stem=.07*bore,stiffness=200e9*Math.PI*.25*stem*stem/(2*1.2*bore);
+  this.mass=2*mass;
+  this.duration=Math.PI*Math.sqrt(mass/stiffness);
+  // Integrate the compressive half sine over each sample interval.
+  // Sum(kernel)/rate = 1, even with a non-integer contact duration.
+  const n=this.duration*this.rate;
+  this.kernel=new Float64Array(Math.ceil(n));
+  let prev=1;
+  for(let i=0;i<this.kernel.length;i++){
+   const next=Math.cos(Math.PI*Math.min(1,(i+1)/n));
+   this.kernel[i]=.5*(prev-next)*this.rate;
+   prev=next;
+  }
+ }
+ impulse(degPerSec,cold){
+  // Differentiate the same lift law as the flow solver at the effective
+  // take-up clearance. Cold clearance includes an extra 20 microns.
+  const lash=Math.min(this.lift,.000025+.000020*cold);
+  const speed=degPerSec*this.slope*Math.sqrt(lash*(this.lift-lash));
+  return this.mass*speed;
+ }
+}
+class ValveTrain{
+ constructor(rate){
+  this.rate=rate;this.at=0;
+  this.intake=new ValveContact(rate);this.exhaust=new ValveContact(rate);
+  this.head=new PanelMode(rate);this.bridge=new PanelMode(rate);
+  this.spring=new Mode(160,1,rate);
+  this.bend=new Float64Array(Math.ceil(.001*rate)+2);
+  this.local=new Float64Array(this.bend.length);
+  this.springSpeed=0;
+ }
+ tune(m,length,bore,banks,kg,height){
+  const diameter=.303*bore,b=bore/.086;
+  this.exhaust.tune(m.evo+m.duration,m.lift,m.openingRamp,diameter,bore);
+  this.intake.tune(540+m.ivc,m.inLift,.5*(190+m.ivc),1.12*diameter,bore);
+  // The low mode moves both heads. For the higher mode the radiating
+  // mass and area belong to one span between bolt rows. Adjacent spans
+  // have opposite polarity. Their identical linear responses can use
+  // one filter by summing the signed forces before the resonator.
+  const pitch=length*banks/m.n,width=1.45*bore;
+  const movingMass=this.intake.mass+this.exhaust.mass;
+  const added=movingMass/(pitch*width);
+  this.head.configure(length,width,.008,alloy,.36,banks,added);
+  this.bridge.configure(pitch,width,.008,alloy,.40,1,added);
+  // PanelMode assumes uniform loading (average mode shape 4/pi²).
+  // A valve pair instead loads two points spaced across the bore.
+  // Keep the area-averaged pickup and evaluate the drive at the seats.
+  const across=Math.cos(Math.PI*.2*bore/width)*Math.PI**2/4;
+  this.headDrive=across*Math.cos(Math.PI*.18*bore/length)*this.head.response/this.head.mass;
+  this.bridgeDrive=across*Math.cos(Math.PI*.18*bore/pitch)*this.bridge.response/this.bridge.mass;
+  const springHz=Math.sqrt(39500*b/height/(movingMass/4))/TAU;
+  this.spring.tune(springHz,1.1,this.rate);
+  this.mobility=sourceRef.mobility(springHz,1.1,kg);
+ }
+ strike(valve,c,inc,cold){
+  // Split the impulse between adjacent ticks at fractional contact time.
+  // Geometry edits only retune future hits, never truncate a ringing hit.
+  const impulse=valve.impulse(inc*this.rate,cold);
+  const lag=Math.max(0,Math.min(1,1-(c.age-valve.close)/inc));
+  const wide=impulse*c.seatBend,local=impulse*c.seatBridge;
+  const kernel=valve.kernel;
+  let last=0,j=this.at;
+  for(let i=0;i<=kernel.length;i++){
+   const next=i<kernel.length?kernel[i]:0;
+   const force=next+(last-next)*lag;
+   this.bend[j]+=wide*force;this.local[j]+=local*force;
+   last=next;if(++j===this.bend.length)j=0;
+  }
+ }
+ tick(){
+  const j=this.at,force=this.bend[j],local=this.local[j];
+  this.bend[j]=this.local[j]=0;
+  this.at=j+1===this.bend.length?0:j+1;
+  this.springSpeed=this.spring.tick(force)*this.mobility;
+  const a=this.head,b=this.bridge;
+  return a.radiate(a.tick(force*this.headDrive))+
+   b.radiate(b.tick(local*this.bridgeDrive));
+ }
+}
 class EngineBody{
  constructor(rate,p){
   this.rate=rate;
@@ -1115,11 +1205,10 @@ class EngineBody{
   this.mountMean=0;
   this.lateral=new SupportMode(12,1,rate);this.vertical=new SupportMode(12,1,rate);
   this.yaw=new SupportMode(12,1,rate);this.pitch=new SupportMode(12,1,rate);
-  this.seat=new Mode(3700,1,rate);
+  this.valves=new ValveTrain(rate);
   this.skirt=new Mode(1260,1,rate);this.slap=new Mode(2450,1,rate);
   this.crank=new Mode(290,1,rate);this.drive=new Mode(1900,1,rate);
   this.web=new Mode(900,1,rate);
-  this.valveSpring=new Mode(160,1,rate);
   this.oil=new Mode(750,1,rate);
   this.seed=928111;this.bearing=this.windup=this.bump=0;
   this.smooth=1-decay(2.5,rate);this.contact=1-decay(.085,rate);
@@ -1168,11 +1257,7 @@ class EngineBody{
   this.lateral.configure(kg,k*.5,r);this.vertical.configure(kg,k,r);
   this.yaw.configure(yawInertia,k*.5*arm*arm,r);
   this.pitch.configure(pitchInertia,k*arm*arm,r);
-  this.seat.tune(3870/Math.sqrt(b*height),1.95,r);
-  // Equivalent valve and retainer mass / spring rate. The high-frequency
-  // contact and the lower spring motion excite different structures.
-  const valveMass=.043*b*b,stiffnessN=39500*b/height;
-  this.valveSpring.tune(Math.sqrt(stiffnessN/valveMass)/TAU,1.1,r);
+  this.valves.tune(m,length,bore,banks,kg,height);
   this.skirt.tune(1260/height,1.84,r);this.slap.tune(2450/b,1.65,r);
   this.crank.tune(this.crankHz,twistQ,r);this.drive.tune(1950/Math.sqrt(b),1.7,r);
   this.oil.tune(750/height,1.2,r);
@@ -1239,7 +1324,7 @@ class EngineBody{
   this.bump+=this.contact*(m.slapDrive*this.strikeGain-this.bump);
   const speed=this.camSpeed;
   const tension=Math.min(.9,this.windup+.08*speed);
-  const spring=this.valveSpring.tick(m.seatSpeed);
+  const seats=this.valves.tick(),spring=this.valves.springSpeed;
   // Chain contact follows tension and valve motion. Accessory teeth carry
   // torque ripple instead of a steady whistle at the tooth-passing rate.
   const mesh=(chain*(.16*tension+.52*spring)+gear*.42*torsion)*speed;
@@ -1254,13 +1339,13 @@ class EngineBody{
   const rocking=(vx+vy)*Math.SQRT1_2;
   this.mountMean+=this.mountPole*(rocking-this.mountMean);
   // Each term inside the sum is an estimated surface velocity in m/s.
-  const motion=rocking-this.mountMean+.70*this.seat.tick(m.seatSpeed)+.15*spring+
+  const motion=rocking-this.mountMean+spring+
    this.skirtMobility*this.skirt.tick(m.skirtForce)+this.slap.tick(this.bump)+
    torsion-this.webMobility*this.web.tick(m.webLoad)+
    .018*this.drive.tick(mesh)+.04*oil*(1+.4*this.cold);
   // Signed bearing reaction excites the sump through its moving flange.
   const pan=this.pan.tick(-m.panLoad*this.panCoupling);
-  return this.motionCoupling*motion+this.pan.radiate(pan);
+  return this.motionCoupling*motion+this.pan.radiate(pan)+seats;
  }
 }
 // Nominal design points, not manufacturer measurements. mm except opening (deg before BDC),
@@ -2122,17 +2207,18 @@ class GasEngine{
    c.blockWeight=this.v2?block:1+.62*(block-1);
    c.runnerWeight=this.info.rotary?1:runner;
    c.headWeight=common+.52*c.arm+.18*cross+spread*(.33*cross+.39*Math.cos(TAU*c.arm));
-   c.seatWeight=1+spread*(.46*bend+.25*cross);
+   c.seatBend=Math.cos(Math.PI*c.arm);
+   c.seatBridge=row%2?-1:1;
   }
   this.vol=new Float64Array(722);this.valve=new Float64Array(722);
   this.draw=new Float64Array(722);this.burn=new Float64Array(722);
   if(this.v2){
    this.inValve=new Float64Array(722);this.inertiaWave=new Float64Array(722);
-   this.sideWave=new Float64Array(722);this.seatWave=new Float64Array(722);
+   this.sideWave=new Float64Array(722);
    this.airbox=new Duct(this.rate,1024,5200,.89);
    this.plenumP=ambient*(.28+.70*this.load);
    this.forceX=this.forceY=this.yawMoment=this.pitchMoment=0;
-   this.seatSpeed=this.wallClock=this.netTorque=0;
+   this.wallClock=this.netTorque=0;
    this.inZ=300000;this.htc=340;this.driveRpm=p.rpm;
    this.limiter=false;this.outputTorque=0;this.free=!!p.free;
    this.body=new EngineBody(this.rate,p);this.ductVoice=new InductionVoice(this.rate);
@@ -2327,13 +2413,6 @@ class GasEngine{
     this.inValve[i]=.74*Math.min(1.32*throat,2*Math.PI*1.12*vdia*il);
     this.inertiaWave[i]=Math.cos(a)+Math.cos(2*a)/rod;
     this.sideWave[i]=Math.sin(a)/rod;
-    // Approximate speed at a small lash height from the opening slopes of
-    // the two lift curves. Cam take-up is softer than return to the seat.
-    const ex=(i-this.evo-this.duration)/3.5,iv=(i-540-this.ivc)/3.5;
-    const eo=(i-this.evo-4)/5,io=(i-354)/5;
-    const ve=Math.sqrt(this.lift/10)*246/this.duration,vi=Math.sqrt(this.inLift/10)*232/(190+this.ivc);
-    this.seatWave[i]=(Math.exp(-ex*ex)+.26*Math.exp(-eo*eo))*ve+
-     (Math.exp(-iv*iv)+.26*Math.exp(-io*io))*vi;
     continue;
    }
    const u=(i-350)/(190+(bikes[this.name]?.ivc??42));
@@ -2430,7 +2509,8 @@ class GasEngine{
  cycleSources(p,inc){
   const dt=1/this.rate,box=this.airbox;
   let flow=0,incoming=0,storageSum=0;
-  let fire=0,torque=0,fx=0,fy=0,yaw=0,pitch=0,side=0,seats=0;
+  let fire=0,torque=0,fx=0,fy=0,yaw=0,pitch=0,side=0;
+  const valves=this.body.valves;
   let head=0,slap=0,bearing=0,twist=0,ports=0,jet=0,panLoad=0,webLoad=0;
   box.arrive(this.inletDelay);
   for(let j=0;j<this.n;j++){
@@ -2486,7 +2566,10 @@ class GasEngine{
    panLoad+=axial*c.axisY+lateral*c.axisX;
    webLoad+=axial*c.webWeight;
    slap+=this.body.impact(c,lateral)*c.headWeight;
-   seats+=c.seatWeight*(this.seatWave[i]+f*(this.seatWave[i+1]-this.seatWave[i]));
+   if(x>=valves.exhaust.close&&x-inc<valves.exhaust.close)
+    valves.strike(valves.exhaust,c,inc,this.body.cold);
+   if(x>=valves.intake.close&&x-inc<valves.intake.close)
+    valves.strike(valves.intake,c,inc,this.body.cold);
   }
   if(this.itb){
    this.plenumP=ports/this.n;this.throttleJet=jet/(198*this.n);
@@ -2501,9 +2584,7 @@ class GasEngine{
   this.blockRate=fire;this.headRate=head;this.slapDrive=slap;
   this.bearingLoad=Math.min(2.5,bearing/(this.n*14000));this.panLoad=panLoad;
   this.webLoad=webLoad;
-  const rev=acousticSpeed(this.rpm);
   this.forceX=fx;this.forceY=fy;this.yawMoment=yaw;this.pitchMoment=pitch;
-  this.seatSpeed=seats*(.026+.32*rev*rev)*(1+.22*this.body.cold);
   this.skirtForce=side;
   this.shaftTorque=this.torqueGain*torque+this.twistGain*twist;
   this.netTorque=torque-this.friction;
