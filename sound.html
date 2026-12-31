@@ -1090,11 +1090,14 @@ class EngineBody{
   const speed=this.camSpeed;
   const tension=Math.min(.9,this.windup+.08*speed);
   const spring=this.valveSpring.tick(m.valveForce);
-  const mesh=(chain*(.5+tension+.26*spring)+gear*(.25+.42*m.load+.16*torsion))*speed;
+  // Chain contact follows tension and valve motion. Accessory teeth carry
+  // torque ripple instead of a steady whistle at the tooth-passing rate.
+  const mesh=(chain*(.16*tension+.52*spring)+gear*.42*torsion)*speed;
   let z=this.seed;z^=z<<13;z^=z>>>17;z^=z<<5;this.seed=z;
   this.bearing+=this.smooth*(m.bearingLoad-this.bearing);
   const oil=this.oil.tick(this.bearing*z*4.656612873077393e-10);
-  return .10*this.rock.tick(m.rockForce)+.22*this.seat.tick(m.valveForce)+.046*spring+
+  const rocking=this.rock.tick(m.rockForce)*(.25+.75*this.riseScale);
+  return .10*rocking+.22*this.seat.tick(m.valveForce)+.046*spring+
    .15*this.skirt.tick(m.skirtForce)+.33*this.slap.tick(this.bump)+
    .105*torsion+.006*this.drive.tick(mesh)+.012*oil*(1+.4*this.cold);
  }
@@ -1803,6 +1806,13 @@ class GasEngine{
   this.lagBuffer=new Float32Array(512);this.lagIndex=0;
   this.lagSamples=Math.round(this.rate*(this.name==='v8' ? .00091 : .00063));
   this.chambers=[];
+  // Acoustic pickup only. Project the cylinder positions onto longitudinal
+  // and transverse modes. A long block radiates less as one rigid source.
+  // The gains are voicing estimates, independent of gas and shaft dynamics.
+  const banks=this.bankAngle?2:1,rows=this.info.rows,angle=this.bankAngle*Math.PI/360;
+  const spread=Math.min(1,Math.max(0,(this.n-2)/4));
+  const common=1/Math.sqrt(1+.23*Math.max(0,this.n-4));
+  this.torqueGain=common;this.twistGain=.84+.32*spread;
   for(let i=0;i<this.n;i++){
    const id=this.order[i]-1,side=secondSide(this.name,id);
    const bank=this.dual&&side?this.b:this.a;
@@ -1813,6 +1823,19 @@ class GasEngine{
     skew:unequalFactor(this.name,id),variation:0,durationScale:1,
     trim:1+.048*Math.sin(2.73*id+.23),boost:1,age:(720-i*this.spacing)%720,
     peak:0,pressure:ambient,open:false,u:0,vol:0,travel:0,heat:0,frontProgress:0});
+   const c=this.chambers[i];
+   c.axisX=(side?-1:1)*Math.sin(angle);c.axisY=Math.cos(angle);
+   // Use the same one-based boxer cylinder pairs as crankLayout.
+   const row=rows?rows.findIndex(pair=>pair.includes(id+1)):Math.floor(id/banks);
+   c.arm=(row+.5)/(this.n/banks)-.5;
+   const bend=Math.sin(Math.PI*c.arm),cross=c.axisX;
+   const block=common+spread*(.54*bend+.40*cross);
+   const runner=common+spread*(.34*bend-.32*cross);
+   // V1 already gives the intake runner a strong direct path.
+   c.blockWeight=this.v2?block:1+.62*(block-1);
+   c.runnerWeight=this.v2?runner:1+.09*(runner-1);
+   c.headWeight=common+.52*c.arm+.18*cross+spread*(.33*cross+.39*Math.cos(TAU*c.arm));
+   c.seatWeight=1+spread*(.46*bend+.25*cross);
   }
   this.vol=new Float64Array(722);this.valve=new Float64Array(722);
   this.draw=new Float64Array(722);this.burn=new Float64Array(722);
@@ -1833,18 +1856,11 @@ class GasEngine{
    this.traceTemp=this.traceCharge=this.traceResidual=this.tracePeak=this.traceAngle=0;
    this.hotPipes=[this.a.line,this.a.box,this.a.tip];
    if(this.dual)this.hotPipes.push(this.b.line,this.b.box,this.b.tip);
-   const banks=this.bankAngle?2:1,rows=this.info.rows;
    for(const c of this.chambers){
     c.gas=new Cylinder();c.runner=new Duct(this.rate,1024,6300,.90);
     this.hotPipes.push(c.pipe);
     c.inMean=0;c.length=0;c.portP=this.plenumP;
     c.lateral=c.lateralSpeed=c.contactSide=0;
-    const a=this.bankAngle*Math.PI/360;
-    c.axisX=(c.side?-1:1)*Math.sin(a);c.axisY=Math.cos(a);
-    // Use the same one-based boxer cylinder pairs as crankLayout.
-    const row=rows?rows.findIndex(pair=>pair.includes(c.id+1)):Math.floor(c.id/banks);
-    c.arm=(row+.5)/(this.n/banks)-.5;
-    c.headWeight=1+.52*c.arm+.18*c.axisX;
    }
    // Keep the common ducts in the same order across live H4 layout changes.
    if(this.scroll)this.hotPipes.push(this.scroll.near,this.scroll.far,this.scroll.up);
@@ -2123,8 +2139,8 @@ class GasEngine{
    }
    if(!this.continuous&&c.frontProgress<1&&x>=this.evo&&x<this.evo+65&&c.u>this.frontThreshold)
     this.blowdown(c,c.pressure);
-   flow+=g.inducted;intake+=g.inlet;
-   fire+=g.force;torque+=g.torque;
+   flow+=g.inducted;intake+=g.inlet*c.runnerWeight;
+   fire+=g.force*c.blockWeight;torque+=g.torque;
    head+=g.force*c.headWeight;this.heatSum+=g.heatRate;
    twist+=g.torque*c.arm;
    if(this.itb){
@@ -2143,7 +2159,7 @@ class GasEngine{
    const axial=(c.pressure-ambient)*this.pistonArea-a,lateral=axial*transverse;
    side+=lateral;bearing+=Math.abs(axial);
    slap+=this.body.impact(c,lateral)*c.headWeight;
-   seats+=this.seatWave[i]+f*(this.seatWave[i+1]-this.seatWave[i]);
+   seats+=c.seatWeight*(this.seatWave[i]+f*(this.seatWave[i+1]-this.seatWave[i]));
   }
   if(this.itb){
    this.plenumP=ports/this.n;this.throttleJet=jet/(198*this.n);
@@ -2170,7 +2186,7 @@ class GasEngine{
   this.rockForce=(fx+.86*fy+rock*.69)/12500;
   this.valveForce=seats*(.026+.32*rev*rev)*(1+.22*this.body.cold);
   this.skirtForce=side/3600;
-  this.shaftForce=(torque+.84*twist)/1800;
+  this.shaftForce=(this.torqueGain*torque+this.twistGain*twist)/1800;
   this.netTorque=torque-this.friction;
   this.outputTorque+=dt*19*(this.netTorque-this.outputTorque);
   if(this.free&&!p.lockShaft){
@@ -2255,8 +2271,8 @@ class GasEngine{
     }
     c.pressure=Math.min(2100000,Math.max(30000,pc-compliance*c.u));
    }else c.open=false;
-   intake+=(this.draw[i]+f*(this.draw[i+1]-this.draw[i]))*(.5+.5*c.boost)*c.trim;
-   caseForce+=(this.burn[i]+f*(this.burn[i+1]-this.burn[i]))*c.peak/4800000;
+   intake+=(this.draw[i]+f*(this.draw[i+1]-this.draw[i]))*(.5+.5*c.boost)*c.trim*c.runnerWeight;
+   caseForce+=(this.burn[i]+f*(this.burn[i+1]-this.burn[i]))*c.peak*c.blockWeight/4800000;
   }
   this.inletDrive=intake;this.caseDrive=caseForce;
  }
@@ -3893,9 +3909,9 @@ for(const id of ['equal','unequal'])$('#'+id).onclick=()=>{
  cfg.headers[cfg.type]=id==='unequal';showGeometry();apply();
 };
 $('#guide').onclick=()=>$('#manual').showModal();
-const references={"i4":{"title":"Honda Civic Type R FN2","url":"https://commons.wikimedia.org/wiki/File:Honda_Civic_Type_R_-_engine_and_exhaust_sound_%28YouTube_qxhgUfPQ4Cc%29.opus","credit":"Vigor","n":34,"windows":"36.3–39.6","values":[[9.2,-6.2,-3.1,-9.5,-14.3,-16.1,-38.8],[9.2,-15.1,-3.2,-3.7,-11.7,-25.8,-39.3]],"physics":5.61},"i6":{"title":"BMW M4 Competition","url":"https://commons.wikimedia.org/wiki/File:BMW_M4_Competition_-_engine_and_exhaust_sound_%28YouTube_cURoZmhp53c%29.opus","credit":"LA VLOGS","n":45,"windows":"14.1–18.5","values":[[9.4,-3.4,-3.4,-11.6,-20.7,-38.7,-57.0],[8.3,-8.5,-1.1,-13.0,-15.4,-32.2,-56.6]],"physics":4.27},"h4":{"title":"Subaru Impreza WRX STI","url":"https://commons.wikimedia.org/wiki/File:Subaru_WRX_STI_-_engine_and_exhaust_sound_%28YouTube--bynUdphkbc%29.opus","credit":"Hungarian Supercar Spotters","n":21,"windows":"36–37.2 / 51.6–52.3","values":[[7.3,-0.3,-18.0,-15.2,-31.5,-37.4,-41.1],[7.0,-0.4,-11.0,-19.6,-31.9,-39.7,-40.8]],"physics":3.47},"h6":{"title":"Porsche Cayman S (2006)","url":"https://commons.wikimedia.org/wiki/File:2006_Porsche_Cayman_S_engine_sound.wav","credit":"John64","n":46,"windows":"11.9–16.4","values":[[10.9,-22.6,-8.2,-2.2,-8.3,-15.6,-26.7],[8.6,-20.7,-6.9,-1.3,-13.4,-22.0,-34.0]],"physics":5.25},"v8":{"title":"Ford Mustang GT 5.0","url":"https://commons.wikimedia.org/wiki/File:Ford_Mustang_GT_%28S550%29_-_engine_and_exhaust_sound_%28YouTube_2ceiDjGgpI8%29.opus","credit":"Cestni dirkač","n":21,"windows":"107–109","values":[[9.6,-6.9,-5.0,-5.2,-7.8,-23.2,-44.2],[9.3,-8.0,-9.5,-2.1,-11.2,-25.3,-40.5]],"physics":2.99},"flat":{"title":"Shelby Mustang GT350","url":"https://commons.wikimedia.org/wiki/File:Shelby_GT350_-_engine_and_exhaust_sound_%28YouTube_tZyiN61fTHI%29.opus","credit":"Triple A Dogs","n":16,"windows":"450.7–452.2","values":[[9.1,-2.6,-6.8,-7.5,-18.3,-34.8,-48.5],[9.7,-2.1,-6.1,-9.8,-17.2,-32.4,-48.8]],"physics":1.84},"v10":{"title":"BMW M5 E60 · Eisenmann","url":"https://commons.wikimedia.org/wiki/File:BMW_M5_%28E60%29_with_Eisenmann_exhaust_-_engine_and_exhaust_sound_%28YouTube_gSjaHDpMrBA%29.opus","credit":"Спорткары и суперкары мира.","n":36,"windows":"17.4–20.9","values":[[9.1,-26.5,-3.3,-3.4,-10.7,-17.9,-24.2],[7.6,-23.2,-1.2,-9.3,-9.8,-20.8,-30.0]],"physics":3.97},"v12":{"title":"Lamborghini Aventador","url":"https://commons.wikimedia.org/wiki/File:Lamborghini_Aventador_-_engine_and_exhaust_sound_%28YouTube_oMKxhIcSmZs%29.opus","credit":"Super Cars for you","n":11,"windows":"69.9–70.9","values":[[9.1,-26.1,-3.6,-4.2,-7.4,-25.9,-33.5],[10.8,-21.2,-5.6,-3.5,-7.1,-21.4,-35.8]],"physics":2.82},"r2":{"title":"Mazda RX-7 · 双转子","url":"https://commons.wikimedia.org/wiki/File%3AMazda_RX-7_-_engine_and_exhaust_sound_%28YouTube_4z0y1H2REvE%29.opus","credit":"Taz Ringer","n":33,"windows":"59.1–60.7 / 63.4–64.9","values":[[10.5,-5.3,-5.2,-6.9,-11.7,-11.1,-17.5],[6.8,-8.8,-4.8,-3.6,-10.6,-24.0,-28.5]],"physics":5.76}};
+const references={"i4":{"title":"Honda Civic Type R FN2","url":"https://commons.wikimedia.org/wiki/File:Honda_Civic_Type_R_-_engine_and_exhaust_sound_%28YouTube_qxhgUfPQ4Cc%29.opus","credit":"Vigor","n":34,"windows":"36.3–39.6","values":[[9.2,-6.2,-3.1,-9.5,-14.3,-16.1,-38.8],[9.2,-15.1,-3.2,-3.7,-11.7,-25.8,-39.3]],"physics":5.61},"i6":{"title":"BMW M4 Competition","url":"https://commons.wikimedia.org/wiki/File:BMW_M4_Competition_-_engine_and_exhaust_sound_%28YouTube_cURoZmhp53c%29.opus","credit":"LA VLOGS","n":45,"windows":"14.1–18.5","values":[[9.4,-3.4,-3.4,-11.6,-20.7,-38.7,-57.0],[8.4,-8.3,-1.1,-12.8,-15.4,-32.2,-56.6]],"physics":4.25},"h4":{"title":"Subaru Impreza WRX STI","url":"https://commons.wikimedia.org/wiki/File:Subaru_WRX_STI_-_engine_and_exhaust_sound_%28YouTube--bynUdphkbc%29.opus","credit":"Hungarian Supercar Spotters","n":21,"windows":"36–37.2 / 51.6–52.3","values":[[7.3,-0.3,-18.0,-15.2,-31.5,-37.4,-41.1],[7,-0.4,-11,-19.6,-31.9,-39.7,-40.8]],"physics":3.47},"h6":{"title":"Porsche Cayman S (2006)","url":"https://commons.wikimedia.org/wiki/File:2006_Porsche_Cayman_S_engine_sound.wav","credit":"John64","n":46,"windows":"11.9–16.4","values":[[10.9,-22.6,-8.2,-2.2,-8.3,-15.6,-26.7],[8.5,-20.7,-7.1,-1.3,-13.5,-22.1,-34.1]],"physics":5.29},"v8":{"title":"Ford Mustang GT 5.0","url":"https://commons.wikimedia.org/wiki/File:Ford_Mustang_GT_%28S550%29_-_engine_and_exhaust_sound_%28YouTube_2ceiDjGgpI8%29.opus","credit":"Cestni dirkač","n":21,"windows":"107–109","values":[[9.6,-6.9,-5.0,-5.2,-7.8,-23.2,-44.2],[9.5,-8.1,-9,-2.2,-11.3,-25.3,-40.6]],"physics":2.9},"flat":{"title":"Shelby Mustang GT350","url":"https://commons.wikimedia.org/wiki/File:Shelby_GT350_-_engine_and_exhaust_sound_%28YouTube_tZyiN61fTHI%29.opus","credit":"Triple A Dogs","n":16,"windows":"450.7–452.2","values":[[9.1,-2.6,-6.8,-7.5,-18.3,-34.8,-48.5],[9.8,-2.1,-6.1,-9.8,-17,-32.3,-48.6]],"physics":1.85},"v10":{"title":"BMW M5 E60 · Eisenmann","url":"https://commons.wikimedia.org/wiki/File:BMW_M5_%28E60%29_with_Eisenmann_exhaust_-_engine_and_exhaust_sound_%28YouTube_gSjaHDpMrBA%29.opus","credit":"Спорткары и суперкары мира.","n":36,"windows":"17.4–20.9","values":[[9.1,-26.5,-3.3,-3.4,-10.7,-17.9,-24.2],[7.8,-24,-1.2,-9.2,-9.6,-20.6,-29.9]],"physics":3.82},"v12":{"title":"Lamborghini Aventador","url":"https://commons.wikimedia.org/wiki/File:Lamborghini_Aventador_-_engine_and_exhaust_sound_%28YouTube_oMKxhIcSmZs%29.opus","credit":"Super Cars for you","n":11,"windows":"69.9–70.9","values":[[9.1,-26.1,-3.6,-4.2,-7.4,-25.9,-33.5],[10.6,-21.2,-5.6,-3.5,-7.1,-21.4,-35.8]],"physics":2.86},"r2":{"title":"Mazda RX-7 · 双转子","url":"https://commons.wikimedia.org/wiki/File%3AMazda_RX-7_-_engine_and_exhaust_sound_%28YouTube_4z0y1H2REvE%29.opus","credit":"Taz Ringer","n":33,"windows":"59.1–60.7 / 63.4–64.9","values":[[10.5,-5.3,-5.2,-6.9,-11.7,-11.1,-17.5],[6.8,-8.8,-4.8,-3.6,-10.6,-24.0,-28.5]],"physics":5.76}};
 // Precomputed from the same windows as the archived V1 comparison.
-const referencesV2={"i4":[3.64,[9.6,-7.3,-3.9,-5.1,-10.2,-19.2,-32.8]],"i6":[3.45,[9.5,-4.4,-3,-10.2,-16.5,-33.1,-52.9]],"h4":[3.46,[7.2,-0.4,-11.2,-22.4,-31.4,-38.8,-40.5]],"h6":[3.25,[8.2,-18.4,-6.1,-1.9,-10.5,-16.7,-30.2]],"v8":[3.03,[9.7,-4.1,-9.3,-4.1,-11.8,-26.3,-42]],"flat":[1.67,[8,-1.9,-9.2,-6.5,-18.1,-33.4,-48.3]],"v10":[4.16,[9.3,-17.3,-5.2,-3.7,-6.8,-15.1,-21.8]],"v12":[2.8,[9.4,-23.7,-10.1,-1.5,-6.9,-23.3,-33.5]]};
+const referencesV2={"i4":[3.74,[9.6,-7.2,-4.1,-5,-10.1,-19.2,-32.6]],"i6":[3.01,[9.8,-4.2,-3,-11,-16.9,-34.4,-53.4]],"h4":[3.45,[7.2,-0.4,-11.2,-22.4,-31.4,-38.8,-40.5]],"h6":[3.21,[7.9,-17.5,-6.1,-1.9,-10.3,-16.6,-30]],"v8":[2.96,[9.5,-3.4,-7.6,-5.1,-12.7,-26.8,-42.6]],"flat":[1.68,[8.1,-2,-8.9,-6.6,-18.1,-33.1,-48.1]],"v10":[3.73,[8.3,-18.2,-5,-3.4,-7.7,-16,-22.6]],"v12":[2.76,[8.9,-22.7,-9.1,-2.2,-5.8,-23,-32.9]]};
 $('#reference').onclick=()=>{
  const info=engines[cfg.type],ref=references[cfg.type];
  if(!ref)return;
