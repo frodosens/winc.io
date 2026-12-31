@@ -126,6 +126,9 @@ kbd{font:12px var(--mono);padding:1px 6px;border:1px solid #5a6066;border-radius
 .mix input{--bar:#bec6cf}
 .mix output{font-size:14px;text-align:right;color:#d6dce1}
 .chan{gap:8px;justify-content:flex-start}
+.mix [hidden]{display:none}
+#warmState{color:var(--green);font:12px var(--mono);margin-left:6px}
+#v2Settings .listening{gap:6px;flex-wrap:wrap}
 .chan svg{color:#939ca4;width:16px;height:16px}
 .chan[aria-pressed=true],.chan[aria-pressed=true] svg{color:#ff907e}
 .mix hr{grid-column:1/-1;margin:1px 0;border:0;border-top:1px solid #30353a}
@@ -394,7 +397,7 @@ article a{color:var(--fg);text-underline-offset:3px}
   </div>
   <div class="listening" id="tracks">
    分轨试听
-   <div class="modes" role="group" aria-label="分轨试听"><button data-solo="mix">混合</button><button data-solo="tail">仅排气</button><button data-solo="engine" title="进气声和缸体机械声">仅引擎</button></div>
+   <div class="modes" role="group" aria-label="分轨试听"><button data-solo="mix">混合</button><button data-solo="tail">仅排气</button><button data-solo="engine" title="听进气与发动机本体">仅引擎</button></div>
   </div>
   <div class="listening" id="rotorChoice" hidden>排气口
    <div class="modes" role="group" aria-label="排气口"><button id="sidePort">侧排气</button><button id="peripheral">周边排气</button></div>
@@ -402,6 +405,7 @@ article a{color:var(--fg);text-underline-offset:3px}
   <div class="mix">
    <button class="chan" data-key="exhaust"><svg><use href="#audio"/></svg>排气声</button><input type="range" aria-label="排气声" id="exhaust" min="0" max="100" value="85"><output for="exhaust"></output>
    <button class="chan" data-key="intake"><svg><use href="#audio"/></svg>进气声</button><input type="range" aria-label="进气声" id="intake" min="0" max="100" value="55"><output for="intake"></output>
+    <button class="chan" data-key="combustion"><svg><use href="#audio"/></svg>燃烧声</button><input type="range" aria-label="燃烧声" id="combustion" min="0" max="100" value="40"><output for="combustion"></output>
    <button class="chan" data-key="mech"><svg><use href="#audio"/></svg>机械声</button><input type="range" aria-label="机械声" id="mech" min="0" max="100" value="40"><output for="mech"></output>
   </div>
   <details class="fine" id="rotorControls" hidden>
@@ -418,12 +422,18 @@ article a{color:var(--fg);text-underline-offset:3px}
     <div class="geomHint">提前角从压缩上止点向前量。失火只中断本次放热，活塞、气门和进排气继续运转。</div>
    </details>
    <details class="fine"><summary>进气系统</summary>
+    <div class="listening" id="throttleRow">节气门布置
+     <div class="modes" role="group" aria-label="节气门布置"><button id="commonInlet">共用</button><button id="individualInlet">独立 ITB</button></div>
+    </div>
     <div class="mix physics" id="inSliders"></div>
-    <div class="geomHint">进气门在上止点前 10° 开启，关闭角从进气下止点向后量。每缸有独立的双向进气支管。</div>
+    <div class="geomHint" id="inductionHint"></div>
    </details>
-   <details class="fine"><summary>往复机构与排气散热</summary>
+   <details class="fine"><summary>机械与温度 <span id="warmState"></span></summary>
+    <div class="listening">启动状态
+     <div class="modes" role="group" aria-label="启动状态"><button id="warmEngine">热机</button><button id="coldEngine">冷机启动</button></div>
+    </div>
     <div class="mix physics" id="structureSliders"></div>
-    <div class="geomHint">往复质量按缸径估算后乘以设定比例。排气散热影响各段气温、管壁温度和压力波的往返时间。</div>
+    <div class="geomHint">冷机时缸壁温度低、活塞间隙大，摩擦和机械声随暖机变化。再点「冷机启动」可重听。往复质量按缸径估算，排气散热影响管温和声速。</div>
    </details>
   </div>
   <div class="mix compressionLine">
@@ -575,7 +585,9 @@ article a{color:var(--fg);text-underline-offset:3px}
   <p>在「燃烧与点火」中调点火提前角，观察峰值缸压出现的位置。把失火概率调到 100%，保持固定转速，听没有燃烧时的气门与往复机构。气缸监测显示最近一次完整循环和管路状态，启动前为起始转速的短时预览。压力为绝对压力。</p>
   <p>「自由转速」用各缸做功、摩擦、外部阻力矩和飞轮惯量更新转速。起始油门默认为零，按住空格加速，松开回到滑块开度。调大飞轮惯量，比较同一油门下的爬升时间。模型设有怠速下限及限转断火，加速演示暂时接管转速。双转子沿用独立模型。</p>
   <p>气体采用固定比热，节气门和气门流量采用等效孔口模型，散热及摩擦为经验估算。V2 保留原有 H4 排气涡轮与收油回火算法。未模拟压气机增压、离合器、挡位和车轮。监测读数仅用于声音调校。</p>
-  <p>合成器把排气、进气与缸体机械声分开传输，分别处理传播延迟、隔音和反射，再混成立体声。「仅排气」听尾管和排气系统振动，「仅引擎」听进气和缸体。分轨试听不改变三个音量滑块。录音保存当前听到的混音。</p>
+  <p>「仅排气」听尾管和排气系统振动。「仅引擎」听进气和缸体。点击任一声道名称可静音，录音保存当前混音。V2 的燃烧声和机械声共用缸体拾音位置，可以分别调节。把进气声和机械声静音，再调点火提前角或燃烧持续角，就能单听放热引起的缸压冲击。</p>
+  <p>缸径、行程、连杆比和气缸排列影响缸体、缸盖及曲轴的共振。机械声包含活塞换向、配气机构、曲轴扭振、正时链条与齿轮啮合。材料、间隙和齿数用通用估计值。冷机启动按累积放热加速模拟油膜和间隙变化，暖机百分比仅表示声音模型的进度。</p>
+  <p>进气箱与喇叭口共振跟随容积、节气门直径和支管长度。多缸机可选独立节气门，按单阀直径分缸计算进气压力和回流，监测显示各缸支管的平均压力。稳压腔容积按各缸均分。</p>
   <p>车外靠近尾管，机舱靠近发动机，车内模拟座舱的隔音与反射。位置按前置发动机、后置尾管估计，没有针对特定实车标定。</p>
   <h3>双转子与气口</h3>
   <p>2R 使用独立的物理模型。每个转子有三个工作面，转子自转一圈时偏心轴转三圈，每个面做功一次。前、后转子交替做功，间隔为偏心轴转角 180°。1,000 RPM 时每秒约 33.3 次。动画以慢动作展示偏心运动，拖动可以转动视角。</p>
@@ -686,6 +698,158 @@ class IntakeStack{
  }
  tick(rush){
   return this.third.tick(rush)+.68*this.fifth.tick(rush);
+ }
+}
+// V2 radiates the mouth, box and bellmouth modes from one pressure/flow
+// signal. All bands have the same phase reference and a positive real
+// response. The direct path remains audible between the resonances.
+class InductionVoice{
+ constructor(rate){
+  this.rate=rate;
+  this.box=new Mode(200,1,rate);this.neck=new Mode(600,1,rate);
+  this.first=new Mode(300,1,rate);this.third=new Mode(900,1,rate);
+  this.fifth=new Mode(1500,1,rate);this.hiss=new Mode(3300,1,rate);
+  this.seed=276019;this.mean=this.envelope=0;
+  this.smooth=1-decay(4,rate);
+ }
+ tune(p,m){
+  const l=p.runnerLength??(m.bikeFour?150:340),v=p.plenumVolume??3.5,d=p.throttleDia??65;
+  if(l===this.l&&v===this.v&&d===this.d)return;
+  this.l=l;this.v=v;this.d=d;
+  const rate=this.rate,area=Math.PI*.25*(d*.001)**2;
+  const end=.6*Math.sqrt(m.inPort/Math.PI),f=353/(4*(l*.001+end));
+  // Effective neck dimensions, including the two end corrections.
+  this.boxHz=353/TAU*Math.sqrt(area/(v*.001*(.068+.00082*d)));
+  this.runnerHz=f;
+  // Mouth radiation falls off at wavelengths much longer than the tract.
+  this.dc=1-Math.exp(-TAU*(390+.66*f)/rate);
+  this.box.tune(this.boxHz,1.25,rate);
+  this.neck.tune(353/(4*(.068+.00082*d)),1.15,rate);
+  this.first.tune(f,1.25,rate);this.third.tune(f*3,1.65,rate);
+  this.fifth.tune(f*5,1.45,rate);this.hiss.tune(Math.min(5600,1950+23*d),.73,rate);
+ }
+ tick(m,open){
+  const flow=m.inletDrive;
+  this.mean+=this.dc*(flow-this.mean);
+  const x=flow-this.mean;
+  const box=this.box.tick(x)+.64*this.neck.tick(x);
+  const mouth=.40*this.first.tick(x)+.92*this.third.tick(x)+.62*this.fifth.tick(x);
+  // Orifice turbulence follows the actual inlet velocity and pressure
+  // drop. Dedicated noise state cannot move any firing or misfire events.
+  let z=this.seed;z^=z<<13;z^=z>>>17;z^=z<<5;this.seed=z;
+  this.envelope+=this.smooth*(Math.abs(x)*m.throttleJet-this.envelope);
+  const air=this.hiss.tick(z*4.656612873077393e-10*this.envelope);
+  const direct=m.itb?1.28:1,short=Math.min(1,220/this.l);
+  return (.04+.21*m.load)*(.22*x+(m.itb?.46:.84)*box+
+   (.32+open*(.65+1.35*short))*mouth*direct+.18*air);
+ }
+}
+// Lightweight structural modes for a generic aluminium head and block.
+// Dimensions and effective stiffnesses are estimates, not measured FEM data.
+class EngineBody{
+ constructor(rate,p){
+  this.rate=rate;
+  this.mount=new Mode(160,1,rate);this.block=new Mode(740,1,rate);
+  this.head=new Mode(1500,1,rate);this.chamber=new Mode(5500,1,rate);
+  this.rock=new Mode(145,1,rate);this.seat=new Mode(3700,1,rate);
+  this.skirt=new Mode(1260,1,rate);this.slap=new Mode(2450,1,rate);
+  this.crank=new Mode(290,1,rate);this.drive=new Mode(1900,1,rate);
+  this.valveSpring=new Mode(160,1,rate);
+  this.oil=new Mode(750,1,rate);
+  this.seed=928111;this.bearing=this.windup=this.bump=0;
+  this.smooth=1-decay(2.5,rate);this.contact=1-decay(.085,rate);
+  this.coldStart=!!p.coldStart;this.cold=this.coldStart?1:0;
+  this.cam=new Float64Array(722);this.gear=new Float64Array(722);
+ }
+ tune(m){
+  const row=m.n/(m.bankAngle?2:1),b=m.bore/86,s=m.stroke/86;
+  const span=b*(.38+.62*row/4),height=.43*b+.57*s*(m.rod+1)/4.5;
+  const mass=.35+.65*m.litres/2,bank=Math.sin(m.bankAngle*Math.PI/360);
+  const stiffness=(1+.12*bank)/(span**.35*height**.36*b**.29);
+  const r=this.rate;
+  this.blockHz=Math.max(355,Math.min(1470,740*stiffness));
+  this.headHz=1530/(span**.26*b**.74);
+  this.crankHz=292/Math.sqrt(span*height);
+  this.mount.tune(166/mass**.32,1.17,r);
+  this.block.tune(this.blockHz,1.5,r);this.head.tune(this.headHz,1.9,r);
+  this.chamber.tune(Math.min(9500,5350/b),2.75,r);
+  this.rock.tune(148*(1-.2*bank)/Math.sqrt(height*span),1.45,r);
+  this.seat.tune(3870/Math.sqrt(b*height),1.95,r);
+  // Equivalent valve and retainer mass / spring rate. The high-frequency
+  // contact and the lower spring motion excite different structures.
+  const valveMass=.043*b*b,stiffnessN=39500*b/height;
+  this.valveSpring.tune(Math.sqrt(stiffnessN/valveMass)/TAU,1.1,r);
+  this.skirt.tune(1260/height,1.84,r);this.slap.tune(2450/b,1.65,r);
+  this.crank.tune(this.crankHz,2.05,r);this.drive.tune(1950/Math.sqrt(b),1.7,r);
+  this.oil.tune(750/height,1.2,r);
+  // Crank sprocket / accessory gear tooth counts are representative.
+  // Tables keep both meshes phase-locked during cut, overrun and free revs.
+  const teeth=m.bike?18:20;
+  for(let i=0;i<=721;i++){
+   const a=i*TAU/360;
+   this.cam[i]=Math.sin(teeth*a)*(1+.16*Math.cos(.5*a));
+   this.gear[i]=Math.sin((teeth+5)*a);
+  }
+ }
+ thermal(m,dt){
+  // Accelerated oil warm-up for auditioning. No combustion, no warm-up.
+  if(this.coldStart)this.cold=Math.max(0,this.cold-dt*m.firingPower/(1100000*m.litres));
+  else this.cold=0;
+ }
+ operatingPoint(m,p){
+  const rpm=m.rpm;
+  this.halfGap=m.bore*1e-6*(.19+.15*this.cold);
+  this.oilDecay=Math.exp(-(3600+2600*this.cold)/this.rate);
+  this.invMassStep=1/(this.rate*m.pistonMass*((p.recipMass??100)*.01));
+  this.strikeGain=(1+.8*this.cold)*this.rate/96000;
+  this.camSpeed=Math.min(2.8,rpm/5300);
+  this.riseScale=1/Math.sqrt(1+(rpm/5200)**2);
+  // Bulk deformation follows force per crank angle at low speed while
+  // the light head and chamber respond to force per unit time.
+  this.bulkScale=.74*3300/rpm+.26*this.riseScale;
+ }
+ // Integrate the skirt laterally between the two oil films. A sustained
+ // side load resting on a wall cannot repeatedly trigger the same impact.
+ impact(c,load){
+  if(c.lateralSpeed===0&&c.contactSide*load>0){
+   c.lateral=c.contactSide*this.halfGap;
+   return 0;
+  }
+  let v=this.oilDecay*c.lateralSpeed+load*this.invMassStep;
+  v=Math.max(-2.5,Math.min(2.5,v));
+  const x=c.lateral+v/this.rate,gap=this.halfGap;
+  if(x>gap||x< -gap){
+   const wall=x>0?1:-1;
+   c.lateral=wall*gap;c.lateralSpeed=0;
+   if(c.contactSide===wall)return 0;
+   c.contactSide=wall;
+   return v;
+  }
+  c.lateral=x;c.lateralSpeed=v;
+  return 0;
+ }
+ burn(m){
+  const rise=m.caseDrive*this.bulkScale,local=m.headDrive*this.riseScale;
+  return .165*(.28*this.mount.tick(rise)+this.block.tick(rise)+
+   .58*this.head.tick(local)+.21*this.chamber.tick(local));
+ }
+ mechanical(m){
+  const x=m.chambers[0].age,i=x|0,f=x-i;
+  const chain=this.cam[i]+f*(this.cam[i+1]-this.cam[i]);
+  const gear=this.gear[i]+f*(this.gear[i+1]-this.gear[i]);
+  const torsion=this.crank.tick(m.shaftForce);
+  this.windup+=this.smooth*(Math.abs(torsion)-this.windup);
+  this.bump+=this.contact*(m.slapDrive*this.strikeGain-this.bump);
+  const speed=this.camSpeed;
+  const tension=Math.min(.9,this.windup+.08*speed);
+  const spring=this.valveSpring.tick(m.valveForce);
+  const mesh=(chain*(.5+tension+.26*spring)+gear*(.25+.42*m.load+.16*torsion))*speed;
+  let z=this.seed;z^=z<<13;z^=z>>>17;z^=z<<5;this.seed=z;
+  this.bearing+=this.smooth*(m.bearingLoad-this.bearing);
+  const oil=this.oil.tick(this.bearing*z*4.656612873077393e-10);
+  return .10*this.rock.tick(m.rockForce)+.22*this.seat.tick(m.valveForce)+.046*spring+
+   .15*this.skirt.tick(m.skirtForce)+.33*this.slap.tick(this.bump)+
+   .105*torsion+.006*this.drive.tick(mesh)+.012*oil*(1+.4*this.cold);
  }
 }
 // Nominal design points, not manufacturer measurements. mm except opening (deg before BDC),
@@ -1171,7 +1335,7 @@ class Cylinder{
   this.charge=this.fuel=this.residual=this.heatBudget=this.released=0;
   this.peak=this.maxTemp=this.peakAt=this.lastPeak=this.lastTemp=this.lastAngle=0;
   this.lastCharge=this.lastFuel=this.lastResidual=this.lastHeat=0;
-  this.inlet=this.force=this.fraction=this.progress=this.torque=0;
+  this.inlet=this.force=this.fraction=this.progress=this.torque=this.heatRate=0;
   this.inducted=this.netOut=this.enthalpyOut=0;
   this.backT=740;
   this.spark=702;this.width=60;this.ready=false;this.firing=false;
@@ -1208,7 +1372,7 @@ class Cylinder{
   // Trapezoidal p dV work. Heat exchange uses a lumped wall coefficient.
   const oldP=c.pressure;
   let energy=(this.energy-.5*oldP*dv)/(1+.5*g1*dv/vol);
-  const wall=(this.temperature-405)*(m.headArea+vol*m.wallScale)*m.htc*dt;
+  const wall=(this.temperature-m.wallTemperature)*(m.headArea+vol*m.wallScale)*m.htc*dt;
   energy-=wall;
   let mass=this.mass,fresh=this.fresh;
   const pc=g1*energy/vol;
@@ -1228,7 +1392,7 @@ class Cylinder{
    dmEx=qe*rho*dt;
   }
   if(ia>0){
-   const upstream=Math.max(12000,m.plenumP+2*c.runner.rev);
+   const upstream=Math.max(12000,(m.itb?c.portP:m.plenumP)+2*c.runner.rev);
    const drop=upstream-pc;
    const rho=drop>=0?upstream/(gasR*Tin):mass/vol;
    const z=(1+g1)*Math.max(pc,upstream)*dt/vol+m.inZ;
@@ -1274,6 +1438,7 @@ class Cylinder{
     Math.min(1.15,Math.max(.08,c.boost*c.trim));
     this.width*=(1+.024*lean+.24*this.residual)*c.durationScale;
   }
+  const unburnedP=g1*energy/vol;
   let heat=0;
   if(this.firing){
    this.progress+=inc;
@@ -1300,9 +1465,10 @@ class Cylinder{
   }
   const work=(.5*(oldP+c.pressure)-ambient)*dv;
   this.work+=work;this.losses+=wall;this.torque=work*360/(TAU*inc);
-  // Rate of combustion pressure rise projected onto the piston face.
-  // Normalize by crank angle so this drive is independent of sample rate.
-  this.force=heat*g1/vol*m.pistonArea/(inc*2500);
+  // Subtract the motored pressure at this same volume. Compression, valve
+  // flow and piston forces must not leak into the combustion-only channel.
+  this.heatRate=heat/dt;
+  this.force=heat>0?(c.pressure-unburnedP)*m.pistonArea/(dt*4.5e7):0;
   c.peak=this.lastPeak||this.peak;
  }
 }
@@ -1336,6 +1502,7 @@ class GasEngine{
   this.steepness=.01*(p.steepness??0);this.jetNoise=.01*(p.jetNoise??0);
   this.cycleMemory=.01*(p.cycleMemory??0);
   this.ex=p.exhaust*.01;this.intake=p.intake*.01;this.mech=p.mech*.01;
+  this.combustion=(p.combustion??p.mech)*.01;
   this.slew=1-decay(15,sr);this.tune=1-decay(45,sr);
   this.tempRate=1-decay(380,sr);this.soundSpeed=458+76*this.load;
   this.tailMic=new Pickup(sr,0,p);this.airMic=new Pickup(sr,1,p);this.caseMic=new Pickup(sr,2,p);
@@ -1353,7 +1520,7 @@ class GasEngine{
   this.inline=this.info.angle===0&&!this.info.rotary;
   this.runnerGain={s1:.84,p2:.76,vt:.7,m3:.65,m4:.6,i3:.6,i4:.5,i6:.12}[this.name]??1;
   this.runner=new Mode(this.boxer?945:1120,1.24,this.rate);
-  this.stack=this.bikeFour?new IntakeStack(this.rate,bikes.m4.runnerLength):null;
+  this.stack=this.bikeFour&&!this.v2?new IntakeStack(this.rate,bikes.m4.runnerLength):null;
   this.inSlow=this.inMid=0;this.mouth=1-Math.exp(-TAU*740/this.rate);
   this.caseLow=this.caseMid=0;
   this.skinRate=1-Math.exp(-TAU*1150/this.rate);
@@ -1406,22 +1573,25 @@ class GasEngine{
    this.rockForce=this.valveForce=this.wallClock=this.netTorque=0;
    this.inZ=300000;this.htc=340;this.driveRpm=p.rpm;
    this.limiter=false;this.outputTorque=0;this.free=!!p.free;
-   this.inertiaMode=new Mode(this.boxer?116:148,1.7,this.rate);
-   this.seatMode=new Mode(this.boxer?3250:3870,2.5,this.rate);
-   this.skirtMode=new Mode(this.boxer?905:1260,2.4,this.rate);
-   this.crankMode=new Mode(292,2.2,this.rate);
+   this.body=new EngineBody(this.rate,p);this.ductVoice=new InductionVoice(this.rate);
+   this.itb=this.n>1&&!!p.itb;this.throttleJet=this.heatSum=this.firingPower=0;
    this.trace=new Float32Array(360);this.lastTrace=new Float32Array(360);
    this.tracing=false;this.traceBin=-1;
    this.traceTemp=this.traceCharge=this.traceResidual=this.tracePeak=this.traceAngle=0;
    this.hotPipes=[this.a.line,this.a.box,this.a.tip];
    if(this.dual)this.hotPipes.push(this.b.line,this.b.box,this.b.tip);
+   const banks=this.bankAngle?2:1,rows=this.info.rows;
    for(const c of this.chambers){
     c.gas=new Cylinder();c.runner=new Duct(this.rate,1024,6300,.90);
     this.hotPipes.push(c.pipe);
-    c.inMean=0;c.length=0;
+    c.inMean=0;c.length=0;c.portP=this.plenumP;
+    c.lateral=c.lateralSpeed=c.contactSide=0;
     const a=this.bankAngle*Math.PI/360;
     c.axisX=(c.side?-1:1)*Math.sin(a);c.axisY=Math.cos(a);
-    c.arm=((this.dual||this.boxer)?(c.id>>1)*2+1:c.id+.5)/this.n-.5;
+    // Use the same one-based boxer cylinder pairs as crankLayout.
+    const row=rows?rows.findIndex(pair=>pair.includes(c.id+1)):Math.floor(c.id/banks);
+    c.arm=(row+.5)/(this.n/banks)-.5;
+    c.headWeight=1+.52*c.arm+.18*c.axisX;
    }
    // Keep the common ducts in the same order across live H4 layout changes.
    if(this.scroll)this.hotPipes.push(this.scroll.near,this.scroll.far,this.scroll.up);
@@ -1551,6 +1721,7 @@ class GasEngine{
    this.inPort=Math.PI*.25*(.48*bore)**2;
    this.inLift=p.inLift??10;this.ivc=p.ivc??42;
    this.pistonMass=.37*(bore/.086)**2;
+   this.body.tune(this);this.ductVoice.l=0;
   }
   for(let i=0;i<=721;i++){
    const a=i*TAU/360;
@@ -1565,8 +1736,13 @@ class GasEngine{
     this.inValve[i]=.74*Math.min(1.32*throat,2*Math.PI*1.12*vdia*il);
     this.inertiaWave[i]=Math.cos(a)+Math.cos(2*a)/rod;
     this.sideWave[i]=Math.sin(a)/rod;
+    // Approximate speed at a small lash height from the opening slopes of
+    // the two lift curves. Cam take-up is softer than return to the seat.
     const ex=(i-this.evo-this.duration)/3.5,iv=(i-540-this.ivc)/3.5;
-    this.seatWave[i]=Math.exp(-ex*ex)*this.lift*.1+Math.exp(-iv*iv)*this.inLift*.1;
+    const eo=(i-this.evo-4)/5,io=(i-354)/5;
+    const ve=Math.sqrt(this.lift/10)*246/this.duration,vi=Math.sqrt(this.inLift/10)*232/(190+this.ivc);
+    this.seatWave[i]=(Math.exp(-ex*ex)+.26*Math.exp(-eo*eo))*ve+
+     (Math.exp(-iv*iv)+.26*Math.exp(-io*io))*vi;
     continue;
    }
    this.draw[i]=i>349&&i<584?Math.sin((i-349)*Math.PI/235)**2*Math.max(0,Math.sin(a))+
@@ -1594,7 +1770,8 @@ class GasEngine{
   this.inZ=353*this.plenumP/(gasR*Tin*this.inPort);
   const runnerLength=p.runnerLength??(this.bikeFour?bikes.m4.runnerLength:340);
   this.runnerDelay=this.rate*runnerLength/353000;
-  if(this.stack)this.stack.tune(runnerLength);
+  this.ductVoice.tune(p,this);this.body.operatingPoint(this,p);
+  this.wallTemperature=405-105*this.body.cold;
   this.inletDelay=this.rate*.53/353;
   this.airVolume=(p.plenumVolume??3.5)*.001;
   // Translate the normalized load request into a throttle area at the
@@ -1605,13 +1782,17 @@ class GasEngine{
   const capacity=this.litres*.001*speed/120;
   const throat=(p.throttleDia??65)/65;
   const effective=capacity*target/Math.min(198,Math.sqrt(2*gasR*Tin*(1-target)));
-  this.throttleArea=Math.min(.0025,effective)*throat*throat;
+  // ITB: one metering plate per cylinder. Peak flow happens during the
+  // short induction stroke. Open up to the single-plate area at high demand.
+  const opening=this.itb?effective/this.n*(1+2.4*demand**4):effective;
+  this.throttleArea=Math.min(.0025,opening)*throat*throat;
+  if(this.itb)this.airVolume+=this.n*runnerLength*.001*this.inPort;
   this.filterArea=.0033*throat*throat;
   this.flowNorm=1/(.0005*Math.max(215,omega*.36));
   this.invMassRate=gasR*Tin/this.airVolume;
   // Refer the speed-dependent friction terms to mean piston speed on short-stroke bikes.
   const rubbing=this.bike?speed*this.stroke/86:speed;
-  this.friction=this.litres*(5.7+.0013*rubbing+1.25e-7*rubbing*rubbing);
+  this.friction=this.litres*(5.7+.0013*rubbing+1.25e-7*rubbing*rubbing)*(1+.22*this.body.cold);
  }
  transport(dt){
   const s=this.scroll,blend=dt/(dt+.047);
@@ -1656,6 +1837,7 @@ class GasEngine{
  cycleSources(p,inc){
   const dt=1/this.rate,box=this.airbox;
   let flow=0,incoming=0,intake=0,fire=0,torque=0,fx=0,fy=0,rock=0,side=0,seats=0;
+  let head=0,slap=0,bearing=0,twist=0,ports=0,jet=0;
   box.arrive(this.inletDelay);
   for(let j=0;j<this.n;j++){
    const c=this.chambers[j],line=c.pipe,g=c.gas,r=c.runner;
@@ -1689,31 +1871,52 @@ class GasEngine{
     this.blowdown(c,c.pressure);
    flow+=g.inducted;intake+=g.inlet;
    fire+=g.force;torque+=g.torque;
+   head+=g.force*c.headWeight;this.heatSum+=g.heatRate;
+   twist+=g.torque*c.arm;
+   if(this.itb){
+    // Equal runner volumes, independent air mass. Throttle feed alone
+    // cannot overshoot ambient pressure in a single integration step.
+    const k=this.invMassRate*this.n,local=c.portP-g.inducted*k;
+    const drop=ambient-local,rho=(drop>0?ambient:local)/(gasR*Tin);
+    const speed=Math.min(198,Math.sqrt(2*Math.abs(drop)/rho));
+    const fill=Math.sign(drop)*Math.min(Math.abs(drop),this.throttleArea*rho*speed*dt*k);
+    c.portP=Math.max(12000,Math.min(145000,local+fill));
+    ports+=c.portP;jet+=speed;
+   }
    const a=this.inertial*(this.inertiaWave[i]+f*(this.inertiaWave[i+1]-this.inertiaWave[i]));
    const transverse=this.sideWave[i]+f*(this.sideWave[i+1]-this.sideWave[i]);
    fx+=a*c.axisX;fy+=a*c.axisY;rock+=a*c.arm*(c.axisY+c.axisX);
-   side+=((c.pressure-ambient)*this.pistonArea-a)*transverse;
+   const axial=(c.pressure-ambient)*this.pistonArea-a,lateral=axial*transverse;
+   side+=lateral;bearing+=Math.abs(axial);
+   slap+=this.body.impact(c,lateral)*c.headWeight;
    seats+=this.seatWave[i]+f*(this.seatWave[i+1]-this.seatWave[i]);
   }
-  const drop=ambient-this.plenumP;
-  const rho=(drop>0?ambient:this.plenumP)/(gasR*Tin);
-  const feed=this.throttleArea*Math.sign(drop)*Math.min(198*rho,Math.sqrt(2*rho*Math.abs(drop)));
-  this.plenumP=Math.max(12000,Math.min(145000,this.plenumP+(feed*dt-flow)*this.invMassRate));
+  if(this.itb){
+   this.plenumP=ports/this.n;this.throttleJet=jet/(198*this.n);
+  }else{
+   const drop=ambient-this.plenumP;
+   const rho=(drop>0?ambient:this.plenumP)/(gasR*Tin);
+   const feed=this.throttleArea*Math.sign(drop)*Math.min(198*rho,Math.sqrt(2*rho*Math.abs(drop)));
+   this.plenumP=Math.max(12000,Math.min(145000,this.plenumP+(feed*dt-flow)*this.invMassRate));
+   this.throttleJet=Math.abs(feed)/Math.max(1e-8,198*rho*this.throttleArea);
+  }
   const joint=2*(this.inPort*incoming+this.filterArea*box.rev)/(this.inPort*this.n+this.filterArea);
-  const aperture=.18+.64*this.load;
+  const aperture=.18+(this.itb?.82:.64)*this.load;
   for(let j=0;j<this.n;j++){
    const c=this.chambers[j],r=c.runner;
    c.inMean+=dt*65*(c.gas.inlet-c.inMean);
-   r.push(.88*r.rev-this.inZ*(c.gas.inlet-c.inMean),joint-r.fwd);
+   const reflected=this.itb?aperture*joint+(1-2*aperture)*r.fwd:joint-r.fwd;
+   r.push(.88*r.rev-this.inZ*(c.gas.inlet-c.inMean),reflected);
   }
-  box.push(joint-box.rev,-(.78-.2*aperture)*box.fwd);
+  box.push(this.itb?aperture*joint+(1-2*aperture)*box.rev:joint-box.rev,-(.78-.2*aperture)*box.fwd);
   this.inletDrive=.53*intake*this.flowNorm-.62*aperture*(box.fwd+box.rev)/7100;
-  this.caseDrive=fire;
+  this.caseDrive=fire;this.headDrive=head;this.slapDrive=slap;
+  this.bearingLoad=Math.min(2.5,bearing/(this.n*14000));
   const rev=acousticSpeed(this.rpm);
   this.rockForce=(fx+.86*fy+rock*.69)/12500;
-  this.valveForce=seats*(.026+.32*rev*rev);
+  this.valveForce=seats*(.026+.32*rev*rev)*(1+.22*this.body.cold);
   this.skirtForce=side/3600;
-  this.shaftForce=torque/1800;
+  this.shaftForce=(torque+.84*twist)/1800;
   this.netTorque=torque-this.friction;
   this.outputTorque+=dt*19*(this.netTorque-this.outputTorque);
   if(this.free&&!p.lockShaft){
@@ -1724,6 +1927,8 @@ class GasEngine{
    else if(this.rpm<this.rpmLimit-350)this.limiter=false;
   }
   if(++this.wallClock>=this.rate*.005){
+   this.firingPower=this.heatSum/this.wallClock;this.heatSum=0;
+   this.body.thermal(this,this.wallClock*dt);
    this.transport(this.wallClock*dt);this.wallClock=0;
   }
  }
@@ -1832,19 +2037,22 @@ class GasEngine{
    this.lagIndex=(this.lagIndex+1)&511;
   }
   const rev=acousticSpeed(this.rpm);
-  this.inSlow+=this.mouth*(intake-this.inSlow);
-  const rush=intake-this.inSlow;
-  this.inMid+=this.mouth*(rush-this.inMid);
-  const flare=this.runner.tick(rush-this.inMid);
   const open=Math.min(1,rev*1.65)*this.load;
-  const induction=this.stack?this.stack.tick(rush)*this.upperFlow*5:0;
-  const suction=((this.plenum.tick(intake)+.76*this.throat.tick(intake))*(this.n>=8?1.45:1)+
-   flare*this.runnerGain*(.5+3.7*open)+induction)*(.04+.21*this.load)*this.intake;
-  let metal=(.26*this.mounting.tick(caseForce)+this.block.tick(caseForce)+
-   .5*this.cover.tick(caseForce))*(.31-.105*rev)*this.mech;
-  if(this.v2)metal=.56*metal+this.mech*(.10*this.inertiaMode.tick(this.rockForce)+
-    (.19+.17*this.upperFlow)*this.seatMode.tick(this.valveForce)+.16*this.skirtMode.tick(this.skirtForce)+
-    .09*this.crankMode.tick(this.shaftForce));
+  let suction,metal;
+  if(this.v2){
+   suction=this.intake*this.ductVoice.tick(this,open);
+   metal=this.combustion*this.body.burn(this)+this.mech*this.body.mechanical(this);
+  }else{
+   this.inSlow+=this.mouth*(intake-this.inSlow);
+   const rush=intake-this.inSlow;
+   this.inMid+=this.mouth*(rush-this.inMid);
+   const flare=this.runner.tick(rush-this.inMid);
+   const induction=this.stack?this.stack.tick(rush)*this.upperFlow*5:0;
+   suction=((this.plenum.tick(intake)+.76*this.throat.tick(intake))*(this.n>=8?1.45:1)+
+    flare*this.runnerGain*(.5+3.7*open)+induction)*(.04+.21*this.load)*this.intake;
+   metal=(.26*this.mounting.tick(caseForce)+this.block.tick(caseForce)+
+    .5*this.cover.tick(caseForce))*(.31-.105*rev)*this.mech;
+  }
   if(this.info.rotary){
    metal+=(this.rock.tick(this.rockDrive)*.82+this.housing.tick(caseForce)*.92)*this.mech*(.24+.39*rev);
   }
@@ -1919,6 +2127,7 @@ class GasEngine{
   if(this.steepness<1e-7)this.steepness=0;
   this.ex+=s*(p.exhaust*.01-this.ex);this.intake+=s*(p.intake*.01-this.intake);
   this.mech+=s*(p.mech*.01-this.mech);this.pipe+=t*(p.pipe-this.pipe);
+  this.combustion+=s*((p.combustion??p.mech)*.01-this.combustion);
   if(this.bikeFour){
    const x=Math.min(1,Math.max(0,(this.rpm-3000)/10500));
    this.upperFlow=x*x*(3-2*x);
@@ -2112,6 +2321,7 @@ function continueCycle(m,old){
  }
  if(m.v2){
   m.plenumP=old.plenumP;m.outputTorque=old.outputTorque;m.limiter=old.limiter;
+  if(m.body.coldStart===old.body.coldStart)m.body.cold=old.body.cold;
   m.lastTrace.set(old.lastTrace);m.tracePeak=old.tracePeak;m.traceTemp=old.traceTemp;
   m.traceCharge=old.traceCharge;m.traceResidual=old.traceResidual;m.traceAngle=old.traceAngle;
  }
@@ -2120,6 +2330,8 @@ function continueCycle(m,old){
   for(const key of ['age','boost','heat','peak','pressure','vol','open','travel','released','variation','durationScale'])c[key]=o[key];
   if(m.v2){
    Object.assign(c.gas,o.gas);
+   c.portP=old.itb?o.portP:old.plenumP;
+   c.lateral=o.lateral;c.lateralSpeed=o.lateralSpeed;c.contactSide=o.contactSide;
    const k=c.age|0;c.gas.resize(m.vol[k]+(c.age-k)*(m.vol[k+1]-m.vol[k]));
   }
   if(c.faces)for(let j=0;j<3;j++)Object.assign(c.faces[j],o.faces[j]);
@@ -2143,7 +2355,8 @@ function cycleReport(m){
  return {kind:'cycle',type:m.name,rpm:m.rpm,peak:m.tracePeak/1e5,angle:m.traceAngle,
   temp:m.traceTemp,charge:m.traceCharge*1e6,residual:m.traceResidual*100,
   intake:m.plenumP*.001,torque:m.outputTorque,primary:c.pipe.gasT,tip:m.a.tip.gasT,
-  speed:m.a.line.velocity,trace:m.lastTrace,limiter:m.limiter,free:m.free};
+  speed:m.a.line.velocity,trace:m.lastTrace,limiter:m.limiter,free:m.free,
+  warm:Math.round(100*(1-m.body.cold)),itb:m.itb};
 }
 // Shared by the worklet and compatibility renderer. No recorded input.
 class Driver{
@@ -2157,11 +2370,13 @@ class Driver{
   if(e.cmd==='record'){this.at=0;this.count=0;this.recording=true;return}
   if(e.cmd==='end'){if(this.recording)this.finish();return}
   if(e.cmd==='resetShaft'){this.motor.rpm=this.p.rpm;this.motor.limiter=false;return}
+  if(e.cmd==='restartWarmup'){if(this.motor.v2&&this.motor.body.coldStart)this.motor.body.cold=1;return}
   const change=e.type!==this.p.type||(e.type!=='r2'&&(e.v2===false)!==(this.p.v2===false))||
    (e.type==='r2'&&e.peripheral!==this.p.peripheral);
   const rephase=!change&&firingPlan(e.type,e).spacing!==this.motor.spacing;
   const route=pipeSetup(e.type,e.system),prev=this.motor.system;
-  const reroute=(e.type==='h4'&&(e.turbo===false)!==(this.p.turbo===false))||
+  const reroute=(this.motor.v2&&this.motor.n>1&&!!e.itb!==this.motor.itb)||
+   (e.type==='h4'&&(e.turbo===false)!==(this.p.turbo===false))||
    route.manifold!==prev.manifold||route.catalyst!==prev.catalyst||
    route.middle!==prev.middle||route.silencer!==prev.silencer||
    route.resonator!==prev.resonator||route.outlets!==prev.outlets;
@@ -2170,6 +2385,9 @@ class Driver{
    if(rephase)this.motor.rpm=Math.min(this.old.rpm,this.motor.rpmLimit);
    else if(!change)continueCycle(this.motor,this.old);
   }else this.motor.system=route;
+  if(this.motor.v2&&this.motor.body.coldStart!==!!e.coldStart){
+   this.motor.body.coldStart=!!e.coldStart;this.motor.body.cold=e.coldStart?1:0;
+  }
   this.p=e;
  }
  finish(){
@@ -2538,7 +2756,8 @@ function mechanicalSketch(canvas){
 </script>
 <script>
 'use strict';
-const keys=['rpm','load','pipe','damp','exhaust','intake','mech','edge','rough','pop','volume'],channels=keys.slice(4,7);
+const channels=['exhaust','intake','combustion','mech'];
+const keys=['rpm','load','pipe','damp',...channels,'edge','rough','pop','volume'];
 const defaults=Object.fromEntries(keys.map(k=>[k,+$('#'+k).defaultValue]));
 const defaultHeaders=Object.fromEntries(Object.keys(engines).map(id=>[id,id!=='h6'&&!bikes[id]]));
 const pipeLabels={secondary:'二级管长',bridge:'横接管长',sideLength:'旁支管长',canLength:'筒体长度',
@@ -2583,7 +2802,7 @@ for(const [group,fields] of Object.entries(physicsFields)){
  }
 }
 const specialDefaults=Object.fromEntries(specials.map(k=>[k,+$('#'+k).defaultValue]));
-const initialConfig=()=>({...defaults,...specialDefaults,v2:true,free:false,throttle:0,turbo:true,peripheral:true,type:'v8',outside:false,bay:false,solo:'mix',muted:[],headers:{...defaultHeaders},geometry:{},plumbing:{},systems:{},limits:{},tunes:{},crank:270,vAngle:90});
+const initialConfig=()=>({...defaults,...specialDefaults,v2:true,free:false,throttle:0,turbo:true,peripheral:true,itb:false,coldStart:false,type:'v8',outside:false,bay:false,solo:'mix',muted:[],headers:{...defaultHeaders},geometry:{},plumbing:{},systems:{},limits:{},tunes:{},crank:270,vAngle:90});
 const cfg=initialConfig(),storageKey='winc.sound.settings.v1';
 const tuneKeys=['runnerLength','plenumVolume','recipMass','flywheel','brake','ivc','inLift'];
 const tuneGroup=id=>bikes[id]?id:'cars';
@@ -2669,6 +2888,7 @@ function loadConfig(data,local){
  }
  cfg.v2=local?data.v2!==false:Number(data.v)>=7&&data.v2!=='0';
  cfg.free=local?data.free===true:data.free==='1';
+ for(const key of ['itb','coldStart'])cfg[key]=local?data[key]===true:data[key]==='1';
  cfg.throttle=clamp(Math.round(Number(data.throttle)||0),0,100);
  for(const key of ['turbo','peripheral'])cfg[key]=local?data[key]!==false:data[key]!=='0';
  for(const key of specials){
@@ -2700,6 +2920,10 @@ function loadConfig(data,local){
  }
  rememberMain();
  if(Array.isArray(data.muted))cfg.muted=channels.filter(k=>data.muted.includes(k));
+ if(data.combustion===undefined){
+  cfg.combustion=cfg.mech;
+  if(cfg.muted.includes('mech')&&!cfg.muted.includes('combustion'))cfg.muted.push('combustion');
+ }
  for(const id of Object.keys(defaultHeaders)){
   if(local&&typeof data.headers?.[id]==='boolean')cfg.headers[id]=data.headers[id];
   if(!local)cfg.headers[id]=data[id]===undefined?defaultHeaders[id]:data[id]==='1';
@@ -2708,7 +2932,7 @@ function loadConfig(data,local){
 try{loadConfig(JSON.parse(localStorage.getItem(storageKey)),true)}catch{}
 function loadLink(){
  const args=new URLSearchParams(location.hash.slice(1));
- if(!['1','2','3','4','5','6','7','8','9','10'].includes(args.get('v'))||!Object.hasOwn(engines,args.get('type')))return;
+ if(!['1','2','3','4','5','6','7','8','9','10','11'].includes(args.get('v'))||!Object.hasOwn(engines,args.get('type')))return;
  const data=Object.fromEntries(args);data.muted=(args.get('muted')||'').split(',');
  loadConfig(data,false);
 }
@@ -2716,6 +2940,7 @@ loadLink();
 function payload(){
  const {systems,tunes,limits,...settings}=cfg;
  const p={...settings,rpmLimit:rpmLimit(),system:{...selectedSystem()},pipeReport:running,
+  itb:enhanced()&&cfg.type!=='s1'&&cfg.itb,
   load:dynamic()?cfg.throttle:cfg.load,...drive,free:dynamic(),monitor:running&&enhanced(),
   report:running&&cfg.type==='h4'&&cfg.turbo,volume:running&&!masterMuted?cfg.volume:0};
  for(const k of cfg.muted)p[k]=0;
@@ -2807,6 +3032,14 @@ function showSpecial(){
  const rotary=cfg.type==='r2',ej=cfg.type==='h4';
  $('#versionRow').hidden=rotary;
  for(const id of ['speedRow','cyclePanel','v2Settings'])$('#'+id).hidden=!enhanced();
+ for(const el of $$('[data-key="combustion"],#combustion,output[for="combustion"]'))el.hidden=!enhanced();
+ $('#throttleRow').hidden=cfg.type==='s1';
+ const itb=cfg.itb&&cfg.type!=='s1';
+ $('label[for="throttleDia"]').textContent=itb?'单阀直径':'节气门直径';
+ $('#inductionHint').textContent=(itb?'每缸一个节气门，均分稳压腔容积。进气歧管读数为各支管平均压力。':'进气门在上止点前 10° 开启，关闭角从进气下止点向后量。')+' 支管长度会改变进气共振。';
+ for(const [id,on] of [['commonInlet',!itb],['individualInlet',itb],['warmEngine',!cfg.coldStart],['coldEngine',cfg.coldStart]])
+  $('#'+id).setAttribute('aria-pressed',String(on));
+ if(!cfg.coldStart||!running)$('#warmState').textContent=cfg.coldStart?'冷机启动':'热机';
  $('#shaftControls').hidden=!enhanced()||!cfg.free;
  for(const [id,on] of [['v1',!cfg.v2],['v2',cfg.v2],['fixedMode',!cfg.free],['freeMode',cfg.free]])
   $('#'+id).setAttribute('aria-pressed',String(on));
@@ -3031,6 +3264,12 @@ for(const [id,k,v] of [['straight','turbo',false],['scroll','turbo',true],['side
 for(const k of specials)$('#'+k).oninput=e=>{
  cfg[k]=e.target.valueAsNumber;showSpecial();apply();
 };
+for(const [id,key,on] of [['commonInlet','itb',false],['individualInlet','itb',true],['warmEngine','coldStart',false],['coldEngine','coldStart',true]]){
+ $('#'+id).onclick=()=>{
+  cfg[key]=on;showSpecial();apply();
+  if(id==='coldEngine'&&running)send({cmd:'restartWarmup'});
+ };
+}
 pipeNames.forEach((k,i)=>$('#'+k).oninput=e=>{
  const settings=cfg.plumbing[cfg.type]||pipeDesign[cfg.type].slice();
  settings[i]=e.target.valueAsNumber;cfg.plumbing[cfg.type]=settings;
@@ -3110,6 +3349,7 @@ $('#resetMix').onclick=()=>{
  for(const k of keys.slice(4,-1))cfg[k]=defaults[k];
  for(const k of soundDetail)cfg[k]=specialDefaults[k];
  cfg.muted=[];cfg.outside=cfg.bay=false;cfg.solo='mix';
+ cfg.itb=cfg.coldStart=false;
  for(const k of Object.keys(physicsUnits))if(k!=='flywheel'&&k!=='brake')cfg[k]=presetValue(cfg.type,k);
  if(cfg.type==='r2'){cfg.peripheral=true;cfg.portSize=specialDefaults.portSize;cfg.overlap=specialDefaults.overlap}
  if(cfg.plumbing[cfg.type])cfg.plumbing[cfg.type][0]=pipeDesign[cfg.type][0];
@@ -3157,7 +3397,8 @@ $('#save').onclick=()=>{
  catch{notify('浏览器无法保存，请复制配置链接')}
 };
 function configQuery(cfg){
- const q=new URLSearchParams({v:'10',type:cfg.type,v2:cfg.v2?'1':'0',free:cfg.free?'1':'0',throttle:cfg.throttle,outside:cfg.outside?'1':'0',
+ const q=new URLSearchParams({v:'11',type:cfg.type,v2:cfg.v2?'1':'0',free:cfg.free?'1':'0',throttle:cfg.throttle,outside:cfg.outside?'1':'0',
+  itb:cfg.itb?'1':'0',coldStart:cfg.coldStart?'1':'0',
   rpmLimit:rpmLimit(cfg),crank:cfg.crank,vAngle:cfg.vAngle});
  for(const [id,limit] of Object.entries(cfg.limits))if(id!==cfg.type)q.set('limit_'+id,limit);
  for(const [group,tune] of Object.entries(cfg.tunes))if(group!==tuneGroup(cfg.type))q.set('tune_'+group,tune.join(','));
@@ -3257,7 +3498,9 @@ function start(){
  if(starting)return starting;
  $('#power').disabled=true;
  starting=connect().then(()=>{
-  running=true;statusUI();apply();if(dynamic())send({cmd:'resetShaft'});return true;
+  running=true;statusUI();apply();if(dynamic())send({cmd:'resetShaft'});
+  if(enhanced()&&cfg.coldStart)send({cmd:'restartWarmup'});
+  return true;
  }).catch(err=>{
   console.error(err);cancelMotion();running=false;statusUI();
   notify('无法启动音频，请允许此页面播放声音或更换浏览器');return false;
@@ -3340,6 +3583,7 @@ function driveControl(now){
 let lastCycle=null;
 function showCycle(msg){
  lastCycle=msg;
+ $('#warmState').textContent=cfg.coldStart&&msg.warm<100?(running?'暖机 '+msg.warm+'%':'冷机启动'):'热机';
  if(dynamic()&&running)displayRpm(Math.round(msg.rpm));
  $('#cycleState').textContent='1 缸 · '+(!running?'模拟预览':msg.limiter?'限转断火':'实时模拟');
  $('#peakP').textContent=msg.peak?msg.peak.toFixed(1)+' bar':'—';
