@@ -1118,6 +1118,7 @@ class EngineBody{
   this.seat=new Mode(3700,1,rate);
   this.skirt=new Mode(1260,1,rate);this.slap=new Mode(2450,1,rate);
   this.crank=new Mode(290,1,rate);this.drive=new Mode(1900,1,rate);
+  this.web=new Mode(900,1,rate);
   this.valveSpring=new Mode(160,1,rate);
   this.oil=new Mode(750,1,rate);
   this.seed=928111;this.bearing=this.windup=this.bump=0;
@@ -1151,9 +1152,17 @@ class EngineBody{
   this.panCoupling=this.pan.response/kg;
   const crankRadius=.0005*m.stroke,shaftInertia=.018*m.litres;
   // Effective circular shaft. Stiffness GJ/L, inertia separate from flywheel.
-  const torsion=79e9*Math.PI*(.60*bore)**4/(32*length);
+  const shaft=.60*bore,torsion=79e9*Math.PI*shaft**4/(32*length);
   this.crankHz=Math.sqrt(torsion/shaftInertia)/TAU;
-  this.torqueMobility=crankRadius*sourceRef.mobility(this.crankHz,2.05,shaftInertia);
+  // Torsional motion and load on the main bearing webs are distinct.
+  // A damped equivalent steel journal spans the end supports. The
+  // first bending mode sees the projected individual bearing forces.
+  const twistQ=1.2,webQ=1.1;
+  const flexHz=Math.min(.38*r,Math.PI*shaft/(8*length*length)*Math.sqrt(200e9/7850));
+  this.web.tune(flexHz,webQ,r);
+  // Approximate modal mass of the crank and the moving part of the webs.
+  this.webMobility=sourceRef.mobility(flexHz,webQ,kg*.20);
+  this.torqueMobility=crankRadius*sourceRef.mobility(this.crankHz,twistQ,shaftInertia);
   const yawInertia=kg*(length*length+width*width)/12;
   const pitchInertia=kg*(length*length+depth*depth)/12;
   this.lateral.configure(kg,k*.5,r);this.vertical.configure(kg,k,r);
@@ -1165,7 +1174,7 @@ class EngineBody{
   const valveMass=.043*b*b,stiffnessN=39500*b/height;
   this.valveSpring.tune(Math.sqrt(stiffnessN/valveMass)/TAU,1.1,r);
   this.skirt.tune(1260/height,1.84,r);this.slap.tune(2450/b,1.65,r);
-  this.crank.tune(this.crankHz,2.05,r);this.drive.tune(1950/Math.sqrt(b),1.7,r);
+  this.crank.tune(this.crankHz,twistQ,r);this.drive.tune(1950/Math.sqrt(b),1.7,r);
   this.oil.tune(750/height,1.2,r);
   // Crank sprocket / accessory gear tooth counts are representative.
   // Tables keep both meshes phase-locked during cut, overrun and free revs.
@@ -1247,7 +1256,8 @@ class EngineBody{
   // Each term inside the sum is an estimated surface velocity in m/s.
   const motion=rocking-this.mountMean+.70*this.seat.tick(m.seatSpeed)+.15*spring+
    this.skirtMobility*this.skirt.tick(m.skirtForce)+this.slap.tick(this.bump)+
-   torsion+.018*this.drive.tick(mesh)+.04*oil*(1+.4*this.cold);
+   torsion-this.webMobility*this.web.tick(m.webLoad)+
+   .018*this.drive.tick(mesh)+.04*oil*(1+.4*this.cold);
   // Signed bearing reaction excites the sump through its moving flange.
   const pan=this.pan.tick(-m.panLoad*this.panCoupling);
   return this.motionCoupling*motion+this.pan.radiate(pan);
@@ -1625,12 +1635,13 @@ class OutletPath{
 }
 // Single distributed surface. A direct airborne path and two short, damped
 // secondary paths from the near and far trim panels. Geometry in metres.
-// Structure-borne vibration arrives via the supports before the airborne wave.
+// Only the underfloor pipe has a separate path through its hangers.
+// Mount and sump motion already include their own radiation losses.
 class SurfacePickup{
  constructor(sr,bike,underbody){
   this.line=new Float32Array(2048);this.at=0;
   this.dc=this.low=this.l=this.r=this.mean=0;
-  this.loss=0;this.support=bike?null:new Float32Array(2048);
+  this.loss=0;this.support=bike||!underbody?null:new Float32Array(2048);
   this.spread=0;
   this.underbody=underbody;this.bendMean=this.bendDC=0;
   this.hp=1-Math.exp(-TAU*(bike?14:23)/sr);
@@ -1643,7 +1654,7 @@ class SurfacePickup{
   this.rear=tap(d[0]);this.front=tap(d[2]);this.seat=tap(d[1]);
   this.offset=tap(bike?.035:.075);
   this.near=tap(bike?.60:underbody?.93:.68);this.far=tap(underbody?2.35:1.99);
-  this.panel=tap(underbody?.48:.34);
+  this.panel=tap(.48);
   this.outGain=.95/d[0];this.frontGain=.95/d[2];
   this.seatGain=bike?(underbody?.95/d[1]:1.45):1;
   this.bike=bike;
@@ -1660,7 +1671,7 @@ class SurfacePickup{
   const v=x-this.dc;
   this.mean+=this.loss*(v-this.mean);
   // The panel is driven through the supports, before airborne radiation.
-  if(this.support)this.support[this.at]=this.underbody?v-this.mean:v;
+  if(this.support)this.support[this.at]=v-this.mean;
   // The primary bend moves with the engine. It radiates into the air,
   // but the flex joint decouples it from the underfloor pipe hangers.
   this.bendDC+=this.hp*(bend-this.bendDC);
@@ -1673,16 +1684,17 @@ class SurfacePickup{
   const d=this.seat,o=this.offset;
   let l=this.read(d),r=this.read(d+o);
   if(!this.bike){
-   // Low-pass leakage through the floor/firewall plus a faster panel path.
-   this.low+=this.damping*(this.read(this.panel,this.support)-this.low);
+   // Floor/firewall transmission and two reflections. A second copy of
+   // engine motion via a faster panel path would cancel firing orders.
    this.l+=this.damping*(l+.36*this.read(d+this.near)-this.l);
    this.r+=this.damping*(r+.26*this.read(d+this.far)-this.r);
    if(this.underbody){
+    this.low+=this.damping*(this.read(this.panel,this.support)-this.low);
     l=.85*this.l+.74*this.low;
     r=.85*this.r+.74*this.low;
    }else{
-    l=.70*this.l+.38*this.low+.12*this.read(d+this.far);
-    r=.70*this.r+.38*this.low+.12*this.read(d+this.near);
+    l=this.l+.12*this.read(d+this.far);
+    r=this.r+.12*this.read(d+this.near);
    }
   }else{
    l+=.09*this.read(d+this.near);
@@ -2099,6 +2111,9 @@ class GasEngine{
    // Use the same one-based boxer cylinder pairs as crankLayout.
    const row=rows?rows.findIndex(pair=>pair.includes(id+1)):Math.floor(id/banks);
    c.arm=(row+.5)/(this.n/banks)-.5;
+   // First bending mode at this journal. Side and top faces radiate
+   // together, with the lateral projection signed by bank.
+   c.webWeight=Math.cos(Math.PI*c.arm)*(c.axisY+.8*c.axisX);
    const bend=Math.sin(Math.PI*c.arm),cross=c.axisX;
    const block=common+spread*(.54*bend+.40*cross);
    const runner=common+spread*(.34*bend-.32*cross);
@@ -2416,7 +2431,7 @@ class GasEngine{
   const dt=1/this.rate,box=this.airbox;
   let flow=0,incoming=0,storageSum=0;
   let fire=0,torque=0,fx=0,fy=0,yaw=0,pitch=0,side=0,seats=0;
-  let head=0,slap=0,bearing=0,twist=0,ports=0,jet=0,panLoad=0;
+  let head=0,slap=0,bearing=0,twist=0,ports=0,jet=0,panLoad=0,webLoad=0;
   box.arrive(this.inletDelay);
   for(let j=0;j<this.n;j++){
    const c=this.chambers[j],line=c.pipe,g=c.gas,r=c.runner;
@@ -2469,6 +2484,7 @@ class GasEngine{
    const axial=(c.pressure-ambient)*this.pistonArea-a,lateral=axial*transverse;
    side+=lateral;bearing+=Math.abs(axial);
    panLoad+=axial*c.axisY+lateral*c.axisX;
+   webLoad+=axial*c.webWeight;
    slap+=this.body.impact(c,lateral)*c.headWeight;
    seats+=c.seatWeight*(this.seatWave[i]+f*(this.seatWave[i+1]-this.seatWave[i]));
   }
@@ -2484,6 +2500,7 @@ class GasEngine{
   this.ductVoice.scatter(this,incoming,storageSum);
   this.blockRate=fire;this.headRate=head;this.slapDrive=slap;
   this.bearingLoad=Math.min(2.5,bearing/(this.n*14000));this.panLoad=panLoad;
+  this.webLoad=webLoad;
   const rev=acousticSpeed(this.rpm);
   this.forceX=fx;this.forceY=fy;this.yawMoment=yaw;this.pitchMoment=pitch;
   this.seatSpeed=seats*(.026+.32*rev*rev)*(1+.22*this.body.cold);
@@ -2647,10 +2664,13 @@ class GasEngine{
   }else{
    this.inSlow+=this.mouth*(intake-this.inSlow);
    const rush=intake-this.inSlow;
+   // Approximate equal coupling of duct flow and its fluctuating part
+   // at the common inlet. Rotary draw is already a separate port source.
+   const inlet=this.info.rotary?intake:.5*(intake+rush);
    this.inMid+=this.mouth*(rush-this.inMid);
    const flare=this.runner.tick(rush-this.inMid);
    const induction=this.stack?this.stack.tick(rush)*this.upperFlow*5:0;
-   suction=.55*(.94*this.plenum.tick(intake)+.68*this.throat.tick(intake)+
+   suction=.55*(.94*this.plenum.tick(inlet)+.68*this.throat.tick(inlet)+
     flare*(.5+6.4*open)+induction)*(.04+.21*this.load);
    mechanical=(.26*this.mounting.tick(caseForce)+this.block.tick(caseForce)+
     .5*this.cover.tick(caseForce))*(.31-.105*rev);
@@ -2750,7 +2770,6 @@ class GasEngine{
    // Equivalent disk with the projected area of the collector shell.
    const radius=Math.sqrt(this.primary*this.diameter/Math.PI);
    this.wallMic.loss=1-Math.exp(-343/(this.sr*radius));
-   if(this.motionMic&&!this.bike)this.motionMic.loss=1-(1-this.body.mountPole)**this.steps;
   }
   const settings=this.route;
   this.primary+=t*(settings[1]*.001-this.primary);
