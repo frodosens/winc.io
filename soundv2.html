@@ -944,23 +944,33 @@ class Mode{
   return y;
  }
 }
-// Additional radiation from a short intake stack. Two broad odd modes
-// of the quarter-wave column are excited by the existing valve/runner flow.
-class IntakeStack{
- constructor(rate,length){
-  this.rate=rate;this.length=length;
-  const fundamental=353000/(4*(length+10));
-  this.third=new Mode(3*fundamental,2.1,rate);this.fifth=new Mode(5*fundamental,1.7,rate);
+// A compact opening and a distributed surface emit the same pressure
+// pulse. Approximate loss of spatial coherence when a half wavelength
+// fits across the surface. The projected spans and direct fraction are
+// nominal, not a measured transfer function. Three damped pole pairs
+// give a smooth passband without selecting an RPM or a firing order.
+class RadiationSection{
+ constructor(w,damping){
+  const g=1/(1+damping*w+w*w);
+  this.b=g*w*w;this.c=2*(1-w*w)*g;this.a=(1-damping*w+w*w)*g;
+  this.x=this.y=0;
  }
- tune(target){
-  if(target===this.length)return;
-  this.length=Math.abs(target-this.length)<.01?target:this.length+.035*(target-this.length);
-  const fundamental=353000/(4*(this.length+10));
-  this.third.tune(3*fundamental,2.1,this.rate);
-  this.fifth.tune(5*fundamental,1.7,this.rate);
+ tick(v){
+  const u=this.b*v,y=this.x+u;
+  this.x=2*u+this.c*y+this.y;this.y=u-this.a*y;
+  return y;
  }
- tick(rush){
-  return this.third.tick(rush)+.68*this.fifth.tick(rush);
+}
+class RadiatingSurface{
+ constructor(rate,span){
+  const w=Math.tan(Math.PI*343/(2*span*rate));
+  this.first=new RadiationSection(w,2*Math.cos(Math.PI/12));
+  this.second=new RadiationSection(w,Math.SQRT2);
+  this.third=new RadiationSection(w,2*Math.cos(5*Math.PI/12));
+ }
+ tick(pressure){
+  const panel=this.third.tick(this.second.tick(this.first.tick(pressure)));
+  return panel+.07*(pressure-panel);
  }
 }
 // Runner and snorkel carry travelling pressure waves. A volume V is
@@ -1064,8 +1074,11 @@ class InductionVoice{
   this.envelope+=this.smooth*(Math.abs(x)*m.throttleJet-this.envelope);
   const air=this.hiss.tick(z*4.656612873077393e-10*this.envelope);
   const short=Math.min(1,220/this.l);
-  return this.mouth.wave*m.boxCoupling+(.04+.21*m.load)*
-   (.22*x+(.32+open*(.65+1.35*short))*wall+.18*air);
+  const coupling=.04+.21*m.load;
+  const coherent=this.mouth.wave*m.boxCoupling+coupling*
+   (.22*x+(.32+open*(.65+1.35*short))*wall);
+  // Local throttle turbulence does not radiate through the whole airbox.
+  return m.intakeFace.tick(coherent)+coupling*.18*air;
  }
 }
 // Velocity response to a force or a moment. For a damped support the
@@ -1638,7 +1651,8 @@ class ExhaustBank{
   const reflection=this.mouth.scatter(this.tip.fwd);
   outlet.push(join-outlet.rev,end-outlet.fwd);
   this.tip.push(end-this.tip.rev,reflection);
-  this.radiated=this.mouth.wave*m.tipGain;
+  // Local jet turbulence is emitted downstream of the coherent wave.
+  this.radiated=this.outletFace.tick(this.mouth.wave*m.tipGain);
   if(m.jetNoise>0)this.radiated+=m.jetNoise*this.jetSound(m);
  }
  // The pressure difference of the two travelling waves gives particle
@@ -2122,6 +2136,9 @@ class GasEngine{
   this.scroll=this.name==='h4'&&p.turbo!==false?new Scroll(this,p):null;
   this.system=pipeSetup(this.name,p.system);
   this.staged=!this.scroll&&this.system.manifold==='staged';
+  // Short, exposed primaries converging into one motorcycle collector.
+  // A single primary or independent banks have no such common support.
+  this.exposedJoin=this.bike&&!this.dual&&this.n>1;
   this.merged=this.system.middle==='y';
   this.bridge=this.system.middle==='h'?new Duct(this.rate,1024,4100,.94):null;
   this.a.build(this);if(this.dual)this.b.build(this);
@@ -2155,7 +2172,16 @@ class GasEngine{
   // Unsteady flow at the intake mouth excites a short runner. Drive from
   // the actual valve envelope, keeping exhaust pressure out of this path.
   this.runner=new Mode(this.boxer?945:1120,1.24,this.rate);
-  this.stack=this.bikeFour&&!this.v2?new IntakeStack(this.rate,bikes.m4.runnerLength):null;
+  // Projected spans in metres. On a bike the covered induction and
+  // engine surfaces are wider than the exposed exhaust assembly.
+  const cover=this.bike?.155:.125,shell=this.bike?.13:.125;
+  this.intakeFace=new RadiatingSurface(this.rate,cover);
+  this.blockFace=new RadiatingSurface(sr,cover);
+  this.motionFace=this.v2?new RadiatingSurface(sr,cover):null;
+  this.wallFace=new RadiatingSurface(sr,shell);
+  this.bendFace=new RadiatingSurface(sr,shell);
+  this.a.outletFace=new RadiatingSurface(this.rate,shell);
+  if(this.dual)this.b.outletFace=new RadiatingSurface(this.rate,shell);
   this.inSlow=this.inMid=0;this.mouth=1-Math.exp(-TAU*740/this.rate);
   this.caseLow=this.caseMid=0;
   this.skinRate=1-Math.exp(-TAU*1150/this.rate);
@@ -2203,10 +2229,16 @@ class GasEngine{
    const block=common+spread*(.54*bend+.40*cross);
    const runner=common+spread*(.34*bend-.32*cross);
    c.suctionPressure=ambient;c.suctionVol=0;
-   c.bendProjection=this.bike?1:1+.50*c.axisX;
-   c.blockWeight=this.v2?block:1+.62*(block-1);
-   c.runnerWeight=this.info.rotary?1:runner;
-   c.headWeight=common+.52*c.arm+.18*cross+spread*(.33*cross+.39*Math.cos(TAU*c.arm));
+   // Bank expansion is common, lateral bending reverses sign across
+   // the crank. A centred rider sees the symmetric component. Pressure
+   // histories stay separate all the way to the radiating bend.
+   const splitBend=this.bankAngle&&!this.bike;
+   c.bendLine=splitBend||this.exposedJoin?new Float32Array(1024):null;
+   c.bendProjection=splitBend ? .55+.45*c.axisY+1.25*cross+.50*bend : 1;
+   const reaction=block+(this.bike?0:.84*cross);
+   c.blockWeight=this.v2?reaction:1+.62*(reaction-1);
+   c.runnerWeight=this.info.rotary?1:runner+(this.bike?.38*bend:0);
+   c.headWeight=common+.52*c.arm+(this.bike?.18:.62)*cross+spread*(.33*cross+.39*Math.cos(TAU*c.arm));
    c.seatBend=Math.cos(Math.PI*c.arm);
    c.seatBridge=row%2?-1:1;
   }
@@ -2299,6 +2331,17 @@ class GasEngine{
   const speed=this.v2?this.chambers[0].pipe.c:this.soundSpeed;
   this.headerMode.tune(speed/(4*this.primary),.85,this.rate);
   this.headerLevel=this.portFlowCoupling/Math.sqrt(this.n);
+  this.bendResponse=.04;
+  if(this.exposedJoin){
+   // Equal gas impedance per unit area. A wave incident from one
+   // primary sees the other branches in parallel with the outlet.
+   // The reversed pressure contributes twice its amplitude to the
+   // change of momentum at the bend. This is radiation only.
+   const branches=this.staged?this.n/2:this.n;
+   const area=this.staged?this.secondaryArea:.25*Math.PI*this.diameter*this.diameter;
+   const reflection=2*this.portArea/(branches*this.portArea+area)-1;
+   this.bendResponse+=.22*2*Math.max(0,-reflection);
+  }
   const blend=this.bikeFour?1:high*(this.bike ? .65 : 1);
   const loss=(this.bikeFour?this.upperFlow:blend)*(.1+.15*this.load);
   for(let i=0;i<this.n;i++){
@@ -2713,15 +2756,23 @@ class GasEngine{
    const c=this.chambers[j],line=c.pipe;
    const press=turbo?(c.side?turbo.longP:turbo.shortP):c.group?c.group.pressure:c.bank.p;
    line.push(c.portReturn*line.rev+this.impedance*c.u,press-line.fwd);
+   let drive=0;
    if(c.u>0){
     // Outgoing volume flow times excess pressure drives the header wall.
     // Scale by ambient pressure and soften the largest blowdown peaks.
     const excess=Math.max(0,c.pressure/ambient-1);
-    // Project the lateral component of the bend impulse onto the shell.
-    // Opposite banks load the two sides in opposite directions.
-    // Rider is on the centreline. The nominal driver is off centre.
-    headerDrive+=c.bendProjection*c.u*excess/(1+.48*excess);
+    drive=c.u*excess/(1+.48*excess);
    }
+   if(c.bendLine){
+    // Representative bend halfway down this primary. Reuse the actual
+    // downstream travel time, including gas temperature, flow and slew.
+    // Advance even during valve closure so the impulse can finish.
+    const buf=c.bendLine,k=line.at&1023;
+    buf[k]=drive;
+    const lag=.5*line.distance,i=lag|0,a=buf[(k-i)&1023];
+    drive=a+(lag-i)*(buf[(k-i-1)&1023]-a);
+   }
+   headerDrive+=c.bendProjection*drive;
    if(c.bank===a)leftFlow+=c.u;else rightFlow+=c.u;
   }
   if(a.drag){
@@ -2750,9 +2801,9 @@ class GasEngine{
    const inlet=this.info.rotary?intake:.5*(intake+rush);
    this.inMid+=this.mouth*(rush-this.inMid);
    const flare=this.runner.tick(rush-this.inMid);
-   const induction=this.stack?this.stack.tick(rush)*this.upperFlow*5:0;
-   suction=.55*(.94*this.plenum.tick(inlet)+.68*this.throat.tick(inlet)+
-    flare*(.5+6.4*open)+induction)*(.04+.21*this.load);
+   // Each runner already includes the third mode at its actual length.
+   suction=this.intakeFace.tick(.55*(.94*this.plenum.tick(inlet)+.68*this.throat.tick(inlet)+
+    flare*(.5+6.4*open))*(.04+.21*this.load));
    mechanical=(.26*this.mounting.tick(caseForce)+this.block.tick(caseForce)+
     .5*this.cover.tick(caseForce))*(.31-.105*rev);
   }
@@ -2802,7 +2853,7 @@ class GasEngine{
   }
   // Outward impulse and the local pressure response of the primary.
   // Bend transmission and shell conduction are shared estimates.
-  const bend=this.headerLevel*(.22*headerDrive+.04*this.headerMode.tick(headerDrive));
+  const bend=this.headerLevel*(.22*headerDrive+this.bendResponse*this.headerMode.tick(headerDrive));
   // All four faders now act on signed pressure equivalents. No source
   // depends on another fader or on the selected microphone or solo bus.
   // The manifold and underfloor pipe radiate once, independent of how
@@ -2890,13 +2941,15 @@ class GasEngine{
    wall=this.wallHistory[j];motion=this.motionHistory[j];
    bend=this.bendHistory[j];
   }
+  block=this.blockFace.tick(block);
   this.tailMic.tick(x,y,p);this.airMic.tick(air,air,p);this.caseMic.tick(block,block,p);
-  this.wallMic.add(wall,this.tailMic,bend);
-  if(this.motionMic)this.motionMic.add(motion,this.caseMic);
+  this.wallMic.add(this.wallFace.tick(wall),this.tailMic,this.bendFace.tick(bend));
+  if(this.motionMic)this.motionMic.add(this.motionFace.tick(motion),this.caseMic);
   this.tailMix+=s*((p.solo==='engine'?0:1)-this.tailMix);
   this.engineMix+=s*((p.solo==='tail'?0:1)-this.engineMix);
   // One digital headroom curve for all layouts, after propagation.
-  const gain=1/(2350*(1+this.load+1.75*rev*rev));
+  // Retain a further 0.18 dB of headroom for inter-rate peak variation.
+  const gain=this.outputGain=1/(2400*(1+this.load+1.75*rev*rev));
   const l=this.tailMix*this.tailMic.left+this.engineMix*(this.airMic.left+this.caseMic.left);
   const r=this.tailMix*this.tailMic.right+this.engineMix*(this.airMic.right+this.caseMic.right);
   this.left=limitVoice(l*gain);
