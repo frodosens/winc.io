@@ -1131,6 +1131,9 @@ const pipeDesign={
 };
 const pipeNames=['compression','primary','diameter','cross'];
 const ambient=101325;
+// Only a fixed-speed pedal release can request partial fuel on overrun.
+// A real cut (limiter, gear change, or coast) always wins.
+const fuelFraction=p=>p.cut?0:(p.fuelScale??1);
 class Duct{
  constructor(rate,capacity,cut,loss){
   this.mask=capacity-1;this.at=0;this.distance=0;
@@ -1679,7 +1682,7 @@ class Cylinder{
    const afr=p.afr??14.7;
    const missed=!prime&&(m.cycleNoise()+1)*50<(p.misfire??0);
    const fuel=this.charge/(1+afr);
-   this.fuel=p.cut||m.limiter||(m.free&&m.load<.035&&m.rpm>1450)?0:fuel;
+   this.fuel=m.limiter||(m.free&&m.load<.035&&m.rpm>1450)?0:fuel*fuelFraction(p);
    const available=Math.min(1,afr/14.7);
    const lean=Math.max(0,afr-14.7);
    const efficiency=(p.efficiency??91)*.01*(1-.014*lean*lean);
@@ -1809,7 +1812,7 @@ class GasEngine{
    this.chambers.push({id,side,bank,group,pipe:new Duct(this.rate,2048,7600,.948),portReturn:.965,
     skew:unequalFactor(this.name,id),variation:0,durationScale:1,
     trim:1+.048*Math.sin(2.73*id+.23),boost:1,age:(720-i*this.spacing)%720,
-    peak:0,pressure:ambient,open:false,u:0,vol:0,travel:0,heat:0,released:false});
+    peak:0,pressure:ambient,open:false,u:0,vol:0,travel:0,heat:0,frontProgress:0});
   }
   this.vol=new Float64Array(722);this.valve=new Float64Array(722);
   this.draw=new Float64Array(722);this.burn=new Float64Array(722);
@@ -1860,7 +1863,7 @@ class GasEngine{
   if(this.v2){
    this.operatingPoint(p);
    for(const c of this.chambers)c.gas.prime(this,c,p);
-  }else for(const c of this.chambers)c.peak=this.peak(c,p.cut);
+  }else for(const c of this.chambers)c.peak=this.peak(c,p);
   this.fuel=this.cool=0;this.hot=false;this.clock=0;
  }
  random(){
@@ -1963,6 +1966,7 @@ class GasEngine{
   const clearance=swept/(this.compression-1);
   const vdia=bore*.303, throat=2*Math.PI*(.455*vdia)**2;
   this.portArea=Math.PI*.25*(.46*bore)**2;
+  this.frontThreshold=this.portArea*(this.name==='h6'?47:55);
   this.impedance=345/this.portArea;
   this.litres=swept*this.n*1000;
   if(this.v2){
@@ -2008,8 +2012,8 @@ class GasEngine{
    }
   }
  }
- peak(c,cut){
-  const burn=cut?0:(.245+.755*this.load)*c.trim*c.boost;
+ peak(c,p){
+  const burn=(.245+.755*this.load)*c.trim*c.boost*fuelFraction(p);
   return ambient*(4.2+58*burn)*(this.compression/10.5)**1.18;
  }
  operatingPoint(p){
@@ -2096,7 +2100,7 @@ class GasEngine{
    const x=c.age,i=x|0,f=x-i;
    if(x>=620&&x-inc<620){
     this.varyCylinder(c);
-    this.wind=.72*this.wind+.28*this.random();c.released=false;
+    this.wind=.72*this.wind+.28*this.random();c.frontProgress=0;
    }
    c.length=this.primaryLength(c,p);
    line.propagate(c.length,this.rate);(c.group||c.bank).sum+=line.fwd;
@@ -2117,7 +2121,7 @@ class GasEngine{
     this.trace[bin]=Math.max(bin===this.traceBin?this.trace[bin]:0,c.pressure*.00001);
     this.traceBin=bin;
    }
-   if(!this.continuous&&!c.released&&x>=this.evo&&x<this.evo+65&&c.u>this.portArea*55)
+   if(!this.continuous&&c.frontProgress<1&&x>=this.evo&&x<this.evo+65&&c.u>this.frontThreshold)
     this.blowdown(c,c.pressure);
    flow+=g.inducted;intake+=g.inlet;
    fire+=g.force;torque+=g.torque;
@@ -2183,10 +2187,22 @@ class GasEngine{
   }
  }
  blowdown(c,pc){
-  c.released=true;
-  const wait=c.pipe.distance*(1+c.heat*.91);
+  // H6: distribute the front over the simulated rise in port velocity.
+  // The 47–63 m/s window surrounds the original 55 m/s onset. Reflections
+  // cannot trigger the same part of the rise twice. The primary delay
+  // already follows the gas state, so don't add a second random offset.
+  let fraction=1,wait=c.pipe.distance;
+  if(this.name==='h6'){
+   const x=Math.min(1,(c.u-this.frontThreshold)/(16*this.portArea));
+   const progress=x*x*(3-2*x);
+   fraction=progress-c.frontProgress;
+   if(fraction<=0)return;
+   c.frontProgress=progress;
+  }else{
+   c.frontProgress=1;wait*=1+c.heat*.91;
+  }
   const k=Math.floor(wait),g=wait-k,h=1-g,pos=this.jetPos+k;
-  const strength=Math.min(2,Math.max(0,(pc-ambient)/250000))*(.28+this.edge)*this.detail/6;
+  const strength=Math.min(2,Math.max(0,(pc-ambient)/250000))*(.28+this.edge)*this.detail*fraction/6;
   this.jetQueue[(pos-1)&2047]+=strength*h*h*h;
   this.jetQueue[pos&2047]+=strength*(4+g*g*(3*g-6));
   this.jetQueue[(pos+1)&2047]+=strength*(4+h*h*(3*h-6));
@@ -2200,10 +2216,10 @@ class GasEngine{
    c.age+=inc;
    if(c.age>=720){
     c.age-=720;
-    c.released=false;
+    c.frontProgress=0;
     // Combustion variability acts on cylinder charge, never on output samples.
     this.varyCylinder(c);
-    c.peak=this.peak(c,p.cut);
+    c.peak=this.peak(c,p);
     this.wind=.72*this.wind+.28*this.random();
    }
    const x=c.age,i=x|0,f=x-i;
@@ -2234,7 +2250,7 @@ class GasEngine{
     c.u=Math.max(-275*aperture,Math.min(365*aperture,q));
     // Leading blowdown front at the first bend. Trigger only on appreciable
     // outward flow. Spread each arrival smoothly across adjacent samples.
-    if(!this.continuous&&!c.released&&x<this.evo+65&&c.u>this.portArea*55){
+    if(!this.continuous&&c.frontProgress<1&&x<this.evo+65&&c.u>this.frontThreshold){
      this.blowdown(c,pc);
     }
     c.pressure=Math.min(2100000,Math.max(30000,pc-compliance*c.u));
@@ -2488,7 +2504,7 @@ class TwinRotor extends GasEngine{
   }
   this.expansion=(clearance/this.vol[this.evo])**1.26;
   for(const c of this.chambers)for(const f of c.faces){
-   if(init)f.fire=this.peak(c,p.cut);
+   if(init)f.fire=this.peak(c,p);
    f.previous=0;
   }
  }
@@ -2513,8 +2529,8 @@ class TwinRotor extends GasEngine{
      const weak=Math.min(.85,Math.max(0,(this.residual-.43)*5));
      c.boost=Math.min(1.48,Math.max(.14,face.trim*(1+irregular*(.48+2.36*reversion)-.31*reversion-weak)));
      const returnGas=over*Math.max(0,1-this.rpm/2200)*(1-this.load)*this.rough;
-     this.residual=Math.max(0,.74*this.residual+returnGas*(p.cut?0:2.9*c.boost)-weak*.29);
-     face.fire=this.peak(c,p.cut);
+     this.residual=Math.max(0,.74*this.residual+returnGas*(2.9*c.boost*fuelFraction(p))-weak*.29);
+     face.fire=this.peak(c,p);
      c.heat=.53*c.heat+.47*this.rough*this.random();
      this.wind=.58*this.wind+.42*c.balance;
     }
@@ -2577,7 +2593,7 @@ function continueCycle(m,old){
  }
  for(let i=0;i<m.chambers.length;i++){
   const c=m.chambers[i],o=old.chambers[i];
-  for(const key of ['age','boost','heat','peak','pressure','vol','open','travel','released','variation','durationScale'])c[key]=o[key];
+  for(const key of ['age','boost','heat','peak','pressure','vol','open','travel','frontProgress','variation','durationScale'])c[key]=o[key];
   if(m.v2){
    Object.assign(c.gas,o.gas);
    c.portP=old.itb?o.portP:old.plenumP;
@@ -2608,13 +2624,42 @@ function cycleReport(m){
   speed:m.a.line.velocity,trace:m.lastTrace,limiter:m.limiter,free:m.free,
   warm:Math.round(100*(1-m.body.cold)),itb:m.itb};
 }
+// The UI and audio thread evaluate the same coast curve. The audio thread
+// uses its own sample clock, so a slow display cannot step the pitch.
+function makeCoast(start,target,load,top,id){
+ const distance=Math.max(0,start-target),rate=3550*top/9000;
+ const glide=distance>0?Math.max(.08,Math.min(.52,2*distance/rate)):0,span=Math.min(distance,rate*glide*.5);
+ const cruise=Math.max(0,(distance-span)/rate);
+ // A small throttle blip need not cut fuel.
+ const depth=coastEase((distance/rate-.06)/.19);
+ return {id,start,target,load,rate,glide,span,cruise,depth};
+}
+function coastEase(x){
+ x=Math.min(1,Math.max(0,x));return x*x*(3-2*x);
+}
+function pedalReturn(out,elapsed){
+ const c=out.coast,t=Math.max(0,elapsed);
+ if(t>=c.cruise+c.glide){
+  out.rpm=c.target;out.load=c.load;out.cut=false;out.fuelScale=1;
+  return false;
+ }
+ // Match the initial slope of the glide to the steady coast, and finish
+ // at zero slope. Reintroduce fuel over several firings ahead of load.
+ const u=Math.max(0,(t-c.cruise)/c.glide);
+ out.rpm=t<c.cruise?c.start-c.rate*t:c.target+c.span*(1-u)**2;
+ out.fuelScale=1-c.depth*(1-coastEase(u/.65));
+ out.load=c.load*(1-c.depth*(1-coastEase((u-.18)/.82)));
+ out.cut=out.fuelScale===0;
+ return true;
+}
 // Shared by the worklet and compatibility renderer. No recorded input.
 class Driver{
  constructor(sr,p,send){
   this.sr=sr;this.motor=makeMotor(sr,p);this.p=p;this.send=send;
   this.amp=0;this.fade=1-decay(7,sr);this.switch=0;
   this.recording=false;this.pcm=new Int16Array(8192);this.at=0;
-  this.reportIn=0;
+  this.reportIn=0;this.coastFrames=0;
+  if(p.coast)this.p={...p};
  }
  event(e){
   if(e.cmd==='record'){this.at=0;this.count=0;this.recording=true;return}
@@ -2638,7 +2683,8 @@ class Driver{
   if(this.motor.v2&&this.motor.body.coldStart!==!!e.coldStart){
    this.motor.body.coldStart=!!e.coldStart;this.motor.body.cold=e.coldStart?1:0;
   }
-  this.p=e;
+  if(e.coast&&e.coast.id!==this.p.coast?.id)this.coastFrames=0;
+  this.p=e.coast?{...e}:e;
  }
  finish(){
   if(this.at)this.send(this.pcm.slice(0,this.at));
@@ -2647,6 +2693,7 @@ class Driver{
  render(l,r){
   const p=this.p;
   for(let i=0;i<l.length;i++){
+   if(p.coast&&(i&31)===0)pedalReturn(p,(this.coastFrames+i)/this.sr);
    this.motor.tick(p);
    let x=this.motor.left,y=this.motor.right;
    if(this.switch>0){
@@ -2663,6 +2710,7 @@ class Driver{
     if(++this.count>=this.sr*60)this.finish();
    }
   }
+  if(p.coast)this.coastFrames+=l.length;
   if((p.monitor||p.report||p.pipeReport)&&(this.reportIn-=l.length)<=0){
    if(p.pipeReport)this.send(pipeReport(this.motor));
    if(p.monitor&&this.motor.v2)this.send(cycleReport(this.motor));
@@ -3107,7 +3155,7 @@ const dynamic=()=>enhanced()&&cfg.free&&demoStart===null;
 const buttons=$$('.chan'), meter=$('.meter');
 let running=false, starting=null, masterMuted=false, recording=false, lastNotice=0, spectrum=false;
 let context, source, driver, analyser, previewDirty=true, frameRequest=0, slowFrame=0;
-let demoStart=null, pedal=false, pedalSpeed=0, release=false, drive=null, lastControl=0;
+let demoStart=null, pedal=false, pedalSpeed=0, drive=null, lastControl=0;
 let motionOverride=null,currentAngle=.72,yaw=.87,drag=null,modelDirty=true,priorTime=0;
 let model=$('#model'),drawModel;
 const signal=$('#signal'),g=signal.getContext('2d');
@@ -3230,8 +3278,8 @@ function updateScale(){
  }
 }
 function updateRpm(){
- const p=drive||cfg,rev=p.rpm;
- stat('rpm',rev);stat('load',dynamic()&&!drive?cfg.throttle:p.load);
+ const p=drive||cfg,rev=Math.round(p.rpm);
+ stat('rpm',rev);stat('load',Math.round(dynamic()&&!drive?cfg.throttle:p.load));
  $('label[for="rpm"]').textContent=dynamic()?'起始转速':'引擎转速';
  $('label[for="load"]').textContent=dynamic()?'油门设定':'发动机负载';
  if(!dynamic()||!running)displayRpm(rev);
@@ -3797,6 +3845,7 @@ $('#rpmLimit').oninput=e=>{
  cfg.limits[cfg.type]=top;updateScale();
  pedalSpeed=Math.min(top,pedalSpeed);
  if(drive)drive.rpm=Math.min(drive.rpm,top);
+ if(drive?.coast)beginCoast(drive.rpm);
  updateRpm();
  if(dynamic()&&running)displayRpm(Math.round(lastCycle?.rpm??cfg.rpm));
  apply();
@@ -3805,7 +3854,7 @@ for(const k of [...keys,'mobileVol']){
  $('#'+k).oninput=ev=>{
   const v=ev.target.valueAsNumber;
   if(k==='rpm'||k==='load'){
-   if(drive&&!dynamic()){cfg.rpm=drive.rpm;cfg.load=drive.load}
+   if(drive&&!dynamic()){cfg.rpm=10*Math.round(drive.rpm/10);cfg.load=Math.round(drive.load)}
    cancelMotion();cfg[k==='load'&&dynamic()?'throttle':k]=v;updateRpm();
   }else if(k==='volume'||k==='mobileVol'){
    cfg.volume=v;masterMuted=false;stat('volume',v);stat('mobileVol',v);statusUI();
@@ -3844,9 +3893,9 @@ for(const id of ['equal','unequal'])$('#'+id).onclick=()=>{
  cfg.headers[cfg.type]=id==='unequal';showGeometry();apply();
 };
 $('#guide').onclick=()=>$('#manual').showModal();
-const references={"i4":{"title":"Honda Civic Type R FN2","url":"https://commons.wikimedia.org/wiki/File:Honda_Civic_Type_R_-_engine_and_exhaust_sound_%28YouTube_qxhgUfPQ4Cc%29.opus","credit":"Vigor","n":34,"windows":"36.3–39.6","values":[[9.2,-6.2,-3.1,-9.5,-14.3,-16.1,-38.8],[9.2,-15.1,-3.2,-3.7,-11.7,-25.8,-39.3]],"physics":5.61},"i6":{"title":"BMW M4 Competition","url":"https://commons.wikimedia.org/wiki/File:BMW_M4_Competition_-_engine_and_exhaust_sound_%28YouTube_cURoZmhp53c%29.opus","credit":"LA VLOGS","n":45,"windows":"14.1–18.5","values":[[9.4,-3.4,-3.4,-11.6,-20.7,-38.7,-57.0],[8.3,-8.5,-1.1,-13.0,-15.4,-32.2,-56.6]],"physics":4.27},"h4":{"title":"Subaru Impreza WRX STI","url":"https://commons.wikimedia.org/wiki/File:Subaru_WRX_STI_-_engine_and_exhaust_sound_%28YouTube--bynUdphkbc%29.opus","credit":"Hungarian Supercar Spotters","n":21,"windows":"36–37.2 / 51.6–52.3","values":[[7.3,-0.3,-18.0,-15.2,-31.5,-37.4,-41.1],[7.0,-0.4,-11.0,-19.6,-31.9,-39.7,-40.8]],"physics":3.47},"h6":{"title":"Porsche Cayman S (2006)","url":"https://commons.wikimedia.org/wiki/File:2006_Porsche_Cayman_S_engine_sound.wav","credit":"John64","n":46,"windows":"11.9–16.4","values":[[10.9,-22.6,-8.2,-2.2,-8.3,-15.6,-26.7],[8.6,-20.7,-6.9,-1.3,-13.2,-21.5,-31.5]],"physics":4.75},"v8":{"title":"Ford Mustang GT 5.0","url":"https://commons.wikimedia.org/wiki/File:Ford_Mustang_GT_%28S550%29_-_engine_and_exhaust_sound_%28YouTube_2ceiDjGgpI8%29.opus","credit":"Cestni dirkač","n":21,"windows":"107–109","values":[[9.6,-6.9,-5.0,-5.2,-7.8,-23.2,-44.2],[9.3,-8.0,-9.5,-2.1,-11.2,-25.3,-40.5]],"physics":2.99},"flat":{"title":"Shelby Mustang GT350","url":"https://commons.wikimedia.org/wiki/File:Shelby_GT350_-_engine_and_exhaust_sound_%28YouTube_tZyiN61fTHI%29.opus","credit":"Triple A Dogs","n":16,"windows":"450.7–452.2","values":[[9.1,-2.6,-6.8,-7.5,-18.3,-34.8,-48.5],[9.7,-2.1,-6.1,-9.8,-17.2,-32.4,-48.8]],"physics":1.84},"v10":{"title":"BMW M5 E60 · Eisenmann","url":"https://commons.wikimedia.org/wiki/File:BMW_M5_%28E60%29_with_Eisenmann_exhaust_-_engine_and_exhaust_sound_%28YouTube_gSjaHDpMrBA%29.opus","credit":"Спорткары и суперкары мира.","n":36,"windows":"17.4–20.9","values":[[9.1,-26.5,-3.3,-3.4,-10.7,-17.9,-24.2],[7.6,-23.2,-1.2,-9.3,-9.8,-20.8,-30.0]],"physics":3.97},"v12":{"title":"Lamborghini Aventador","url":"https://commons.wikimedia.org/wiki/File:Lamborghini_Aventador_-_engine_and_exhaust_sound_%28YouTube_oMKxhIcSmZs%29.opus","credit":"Super Cars for you","n":11,"windows":"69.9–70.9","values":[[9.1,-26.1,-3.6,-4.2,-7.4,-25.9,-33.5],[10.8,-21.2,-5.6,-3.5,-7.1,-21.4,-35.8]],"physics":2.82},"r2":{"title":"Mazda RX-7 · 双转子","url":"https://commons.wikimedia.org/wiki/File%3AMazda_RX-7_-_engine_and_exhaust_sound_%28YouTube_4z0y1H2REvE%29.opus","credit":"Taz Ringer","n":33,"windows":"59.1–60.7 / 63.4–64.9","values":[[10.5,-5.3,-5.2,-6.9,-11.7,-11.1,-17.5],[6.8,-8.8,-4.8,-3.6,-10.6,-24.0,-28.5]],"physics":5.76}};
+const references={"i4":{"title":"Honda Civic Type R FN2","url":"https://commons.wikimedia.org/wiki/File:Honda_Civic_Type_R_-_engine_and_exhaust_sound_%28YouTube_qxhgUfPQ4Cc%29.opus","credit":"Vigor","n":34,"windows":"36.3–39.6","values":[[9.2,-6.2,-3.1,-9.5,-14.3,-16.1,-38.8],[9.2,-15.1,-3.2,-3.7,-11.7,-25.8,-39.3]],"physics":5.61},"i6":{"title":"BMW M4 Competition","url":"https://commons.wikimedia.org/wiki/File:BMW_M4_Competition_-_engine_and_exhaust_sound_%28YouTube_cURoZmhp53c%29.opus","credit":"LA VLOGS","n":45,"windows":"14.1–18.5","values":[[9.4,-3.4,-3.4,-11.6,-20.7,-38.7,-57.0],[8.3,-8.5,-1.1,-13.0,-15.4,-32.2,-56.6]],"physics":4.27},"h4":{"title":"Subaru Impreza WRX STI","url":"https://commons.wikimedia.org/wiki/File:Subaru_WRX_STI_-_engine_and_exhaust_sound_%28YouTube--bynUdphkbc%29.opus","credit":"Hungarian Supercar Spotters","n":21,"windows":"36–37.2 / 51.6–52.3","values":[[7.3,-0.3,-18.0,-15.2,-31.5,-37.4,-41.1],[7.0,-0.4,-11.0,-19.6,-31.9,-39.7,-40.8]],"physics":3.47},"h6":{"title":"Porsche Cayman S (2006)","url":"https://commons.wikimedia.org/wiki/File:2006_Porsche_Cayman_S_engine_sound.wav","credit":"John64","n":46,"windows":"11.9–16.4","values":[[10.9,-22.6,-8.2,-2.2,-8.3,-15.6,-26.7],[8.6,-20.7,-6.9,-1.3,-13.4,-22.0,-34.0]],"physics":5.25},"v8":{"title":"Ford Mustang GT 5.0","url":"https://commons.wikimedia.org/wiki/File:Ford_Mustang_GT_%28S550%29_-_engine_and_exhaust_sound_%28YouTube_2ceiDjGgpI8%29.opus","credit":"Cestni dirkač","n":21,"windows":"107–109","values":[[9.6,-6.9,-5.0,-5.2,-7.8,-23.2,-44.2],[9.3,-8.0,-9.5,-2.1,-11.2,-25.3,-40.5]],"physics":2.99},"flat":{"title":"Shelby Mustang GT350","url":"https://commons.wikimedia.org/wiki/File:Shelby_GT350_-_engine_and_exhaust_sound_%28YouTube_tZyiN61fTHI%29.opus","credit":"Triple A Dogs","n":16,"windows":"450.7–452.2","values":[[9.1,-2.6,-6.8,-7.5,-18.3,-34.8,-48.5],[9.7,-2.1,-6.1,-9.8,-17.2,-32.4,-48.8]],"physics":1.84},"v10":{"title":"BMW M5 E60 · Eisenmann","url":"https://commons.wikimedia.org/wiki/File:BMW_M5_%28E60%29_with_Eisenmann_exhaust_-_engine_and_exhaust_sound_%28YouTube_gSjaHDpMrBA%29.opus","credit":"Спорткары и суперкары мира.","n":36,"windows":"17.4–20.9","values":[[9.1,-26.5,-3.3,-3.4,-10.7,-17.9,-24.2],[7.6,-23.2,-1.2,-9.3,-9.8,-20.8,-30.0]],"physics":3.97},"v12":{"title":"Lamborghini Aventador","url":"https://commons.wikimedia.org/wiki/File:Lamborghini_Aventador_-_engine_and_exhaust_sound_%28YouTube_oMKxhIcSmZs%29.opus","credit":"Super Cars for you","n":11,"windows":"69.9–70.9","values":[[9.1,-26.1,-3.6,-4.2,-7.4,-25.9,-33.5],[10.8,-21.2,-5.6,-3.5,-7.1,-21.4,-35.8]],"physics":2.82},"r2":{"title":"Mazda RX-7 · 双转子","url":"https://commons.wikimedia.org/wiki/File%3AMazda_RX-7_-_engine_and_exhaust_sound_%28YouTube_4z0y1H2REvE%29.opus","credit":"Taz Ringer","n":33,"windows":"59.1–60.7 / 63.4–64.9","values":[[10.5,-5.3,-5.2,-6.9,-11.7,-11.1,-17.5],[6.8,-8.8,-4.8,-3.6,-10.6,-24.0,-28.5]],"physics":5.76}};
 // Precomputed from the same windows as the archived V1 comparison.
-const referencesV2={"i4":[3.67,[9.5,-7.3,-3.9,-5.3,-10.2,-19.2,-32.5]],"i6":[2.91,[9.3,-3.4,-3.8,-10.6,-17.7,-34.3,-54.5]],"h4":[3.46,[7.2,-0.4,-11.2,-22.4,-31.4,-38.7,-40.4]],"h6":[3.0,[8.2,-18.2,-6.4,-1.8,-10.0,-16.3,-28.0]],"v8":[2.89,[9.4,-4.0,-9.7,-4.1,-10.9,-25.8,-41.4]],"flat":[1.83,[8.7,-2.0,-9.8,-6.2,-17.5,-32.9,-47.8]],"v10":[4.14,[8.1,-17.4,-5.5,-3.5,-6.9,-15.2,-21.9]],"v12":[3.12,[9.4,-22.1,-8.8,-2.2,-5.8,-22.3,-32.3]]};
+const referencesV2={"i4":[3.64,[9.6,-7.3,-3.9,-5.1,-10.2,-19.2,-32.8]],"i6":[3.45,[9.5,-4.4,-3,-10.2,-16.5,-33.1,-52.9]],"h4":[3.46,[7.2,-0.4,-11.2,-22.4,-31.4,-38.8,-40.5]],"h6":[3.25,[8.2,-18.4,-6.1,-1.9,-10.5,-16.7,-30.2]],"v8":[3.03,[9.7,-4.1,-9.3,-4.1,-11.8,-26.3,-42]],"flat":[1.67,[8,-1.9,-9.2,-6.5,-18.1,-33.4,-48.3]],"v10":[4.16,[9.3,-17.3,-5.2,-3.7,-6.8,-15.1,-21.8]],"v12":[2.8,[9.4,-23.7,-10.1,-1.5,-6.9,-23.3,-33.5]]};
 $('#reference').onclick=()=>{
  const info=engines[cfg.type],ref=references[cfg.type];
  if(!ref)return;
@@ -4008,7 +4057,7 @@ $('#record').onclick=async()=>{
  clock();recordTimer=setInterval(clock,250);
 };
 function cancelMotion(){
- demoStart=null;pedal=false;release=false;drive=null;statusUI();
+ demoStart=null;pedal=false;drive=null;statusUI();
 }
 $('#demo').onclick=async()=>{
  if(demoStart!==null){cancelMotion();updateRpm();apply();return}
@@ -4020,11 +4069,16 @@ function press(){
  pedalSpeed=drive?drive.rpm:cfg.rpm;cancelMotion();pedal=true;lastControl=performance.now();
  statusUI();start();requestDraw();
 }
+function beginCoast(speed){
+ drive={coast:makeCoast(speed,cfg.rpm,cfg.load,rpmLimit(),performance.now())};
+ if(!pedalReturn(drive,0))drive=null;
+}
 function lift(){
  if(!pedal)return;
- pedal=false;release=!dynamic();
- if(!release){drive=null;updateRpm();apply()}
- statusUI();requestDraw();
+ pedal=false;
+ if(dynamic())drive=null;
+ else beginCoast(drive?.rpm??pedalSpeed);
+ statusUI();updateRpm();apply();
 }
 const throttle=$('#pedal');
 throttle.onpointerdown=e=>{if(e.button===0){throttle.setPointerCapture(e.pointerId);press()}};
@@ -4054,12 +4108,13 @@ function driveControl(now){
  }else if(pedal&&dynamic()){
   if(drive?.load===100)return;
   drive={rpm:cfg.rpm,load:100,cut:false};
- }else if(pedal||release){
+ }else if(pedal){
   const top=rpmLimit(),scale=top/9000;
-  if(pedal)pedalSpeed=Math.min(top,pedalSpeed+dt*scale*(3300+1200*(1-pedalSpeed/top)));
-  else pedalSpeed=Math.max(cfg.rpm,pedalSpeed-dt*3550*scale);
-  if(!pedal&&pedalSpeed<=cfg.rpm){cancelMotion();updateRpm();apply();return}
-  drive={rpm:10*Math.round(pedalSpeed/10),load:pedal?100:0,cut:pedal?pedalSpeed>=top-10&&now%130<68:pedalSpeed>cfg.rpm+450};
+  pedalSpeed=Math.min(top,pedalSpeed+dt*scale*(3300+1200*(1-pedalSpeed/top)));
+  drive={rpm:10*Math.round(pedalSpeed/10),load:100,cut:pedalSpeed>=top-10&&now%130<68};
+ }else if(drive?.coast){
+  if(pedalReturn(drive,(now-drive.coast.id)/1000)){updateRpm();return}
+  cancelMotion();
  }else return;
  updateRpm();apply();
 }
